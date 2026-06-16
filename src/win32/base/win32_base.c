@@ -1,11 +1,11 @@
-#ifndef BASE_WIN32_C
-#define BASE_WIN32_C
+#ifndef WIN32_BASE_C
+#define WIN32_BASE_C
 
 //////////////////////////
 // NOTE: @per_os_impl Time
 
 internal u64
-now_time_us(void) {
+get_time_us(void) {
   u64 result = 0;
   LARGE_INTEGER large_integer;
   if (QueryPerformanceCounter(&large_integer)) {
@@ -182,4 +182,4 @@ int wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int
 }
 #endif
 
-#endif // BASE_WIN32_C
+#endif // WIN32_BASE_C

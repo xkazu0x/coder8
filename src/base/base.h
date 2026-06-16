@@ -14,7 +14,7 @@
 #include "base_entry_point.h"
 
 #if OS_WINDOWS
-#include "base_win32.h"
+#include "win32/base/win32_base.h"
 #else
 # error Operating system backend not found for base layer.
 #endif

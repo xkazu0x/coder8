@@ -324,7 +324,7 @@ internal u64 ctz64(u64 mask);
 //////////////////////////
 // NOTE: @per_os_impl Time
 
-internal u64  now_time_us(void);
+internal u64  get_time_us(void);
 internal void sleep_ms(u32 ms);
 
 #endif // BASE_CORE_H

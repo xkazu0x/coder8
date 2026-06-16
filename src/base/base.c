@@ -12,9 +12,9 @@
 #include "base_entry_point.c"
 
 #if OS_WINDOWS
-#include "base_win32.c"
+#include "win32/base/win32_base.c"
 #else
-# error Operating System backend not found for base layer.
+# error Operating system backend not found for base layer.
 #endif
 
 #endif // BASE_C

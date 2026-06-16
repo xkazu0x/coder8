@@ -120,8 +120,8 @@ internal String32 str32_cstr(u32 *cstr);
 ////////////////////////
 // NOTE: String Matching
 
-#define str8_match_lit(a_lit, b)  str8_match(str8_lit(a_lit), (b))
-#define str8_match_lit(a_cstr, b) str8_match(str8_cstr(a_cstr), (b))
+#define str8_match_lit(a_lit, b) str8_match(str8_lit(a_lit), (b))
+#define str8_match_cstr(a_cstr, b) str8_match(str8_cstr(a_cstr), (b))
 internal b32 str8_match(String8 a, String8 b);
 
 ///////////////////////

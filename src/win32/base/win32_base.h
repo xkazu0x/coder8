@@ -1,5 +1,5 @@
-#ifndef BASE_WIN32_H
-#define BASE_WIN32_H
+#ifndef WIN32_BASE_H
+#define WIN32_BASE_H
 
 ///////////////////////////
 // NOTE: Includes/Libraries
@@ -31,4 +31,4 @@ struct W32_State {
 
 global W32_State w32_state = {0};
 
-#endif // BASE_WIN32_H
+#endif // WIN32_BASE_H
