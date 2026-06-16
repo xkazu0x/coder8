@@ -1,0 +1,4 @@
+#ifndef BASE_ENTRY_POINT_C
+#define BASE_ENTRY_POINT_C
+
+#endif // BASE_ENTRY_POINT_C
