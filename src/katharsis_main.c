@@ -42,6 +42,45 @@ r_tex2d_make(u32 w, u32 h, u32 *data) {
   return(result);
 }
 
+internal u32
+color32_pack(u8 r, u8 g, u8 b, u8 a) {
+  u32 result = ((a << 24) | (r << 16) | (g << 8) | (b << 0));
+  return(result);
+}
+
+internal void
+color32_unpack(u32 color, u8 *r, u8 *g, u8 *b, u8 *a) {
+  *a = ((color >> 24) & 0xff);
+  *r = ((color >> 16) & 0xff);
+  *g = ((color >>  8) & 0xff);
+  *b = ((color >>  0) & 0xff);
+}
+
+internal u32
+color32_from_linear(Vector4 linear) {
+  u8 r = (u8)(255.0f*linear.r);
+  u8 g = (u8)(255.0f*linear.g);
+  u8 b = (u8)(255.0f*linear.b);
+  u8 a = (u8)(255.0f*linear.a);
+  u32 result = color32_pack(r, g, b, a);
+  return(result);
+}
+
+internal u32
+color32_linear_blend(u32 c0, u32 c1) {
+  u8 r0, g0, b0, a0;
+  u8 r1, g1, b1, a1;
+  color32_unpack(c0, &r0, &g0, &b0, &a0);
+  color32_unpack(c1, &r1, &g1, &b1, &a1);
+  f32 t = a1/255.0f;
+  u8 r = (u8)(r0 + t*(r1 - r0));
+  u8 b = (u8)(b0 + t*(b1 - b0));
+  u8 g = (u8)(g0 + t*(g1 - g0));
+  u8 a = a0;
+  u32 result = color32_pack(r, g, b, a);
+  return(result);
+}
+
 internal void
 r_clear(R_Tex2D target, u32 color) {
   u32 *row = target.data;
@@ -93,15 +132,12 @@ r_texture(R_Tex2D target, s32 x0, s32 y0, s32 x1, s32 y1, R_Tex2D texture) {
   u32 *src_row = texture.data;
   u32 *dst_row = target.data + min_y*target.pitch + min_x;
   for (s32 y = min_y; y < max_y; y += 1) {
-    // f32 ny = (f32)(y - min_y)/(f32)dy;
-    // s32 ty = (s32)(ny*texture.h);
-    // u32 *src_pixel = src_row + ty*texture.w;
     u32 *src_pixel = src_row + ((s32)(((f32)(y - min_y)/(f32)dy)*texture.h)*texture.w);
     u32 *dst_pixel = dst_row;
     for (s32 x = min_x; x < max_x; x += 1) {
-      // f32 nx = (f32)(x - min_x)/(f32)dx;
-      // s32 tx = (s32)(nx*texture.w);
-      *dst_pixel++ = *(src_pixel + ((s32)(((f32)(x - min_x)/(f32)dx)*texture.w)));
+      u32 src_color = *(src_pixel + ((s32)(((f32)(x - min_x)/(f32)dx)*texture.w)));
+      u32 dst_color = *dst_pixel;
+      *dst_pixel++ = color32_linear_blend(dst_color, src_color);
     }
     dst_row += target.pitch;
   }
@@ -124,19 +160,8 @@ r_window_blit(WM_Window handle, R_Tex2D texture) {
                 DIB_RGB_COLORS, SRCCOPY);
 }
 
-// internal void
-// entry_point(int argc, char **argv) {
-//   Arena *arena = arena_alloc();
-//   String8 data = data_from_file_path(arena, s("../src/katharsis_main.c"));
-//   printf("file size: %llu\n", data.len);
-//   printf("file contents:\n");
-//   printf("----------------------------------------\n");
-//   printf("%.*s", str8_varg(data));
-//   printf("----------------------------------------\n");
-// }
-
 internal b32
-handle_window_events(WM_Window window, WM_Event_List events) {
+handle_window_events(WM_Event_List events, WM_Window window) {
   b32 should_quit = 0;
   for (WM_Event *event = events.first; event != 0; event = event->next) {
     switch (event->type) {
@@ -167,7 +192,7 @@ entry_point(int argc, char **argv) {
   u32 texture_h = 2;
   u32 texture_data[] = {
     0xffff00ff, 0xff000000,
-    0xff000000, 0xffff00ff,
+    0x80000000, 0x80ff00ff,
   };
   R_Tex2D texture = r_tex2d_make(texture_w, texture_h, texture_data);
 
@@ -195,9 +220,9 @@ entry_point(int argc, char **argv) {
     Temp scratch = scratch_begin(0, 0);
 
     WM_Event_List events = wm_get_events(scratch.arena, 0);
-    should_quit = handle_window_events(window, events);
+    should_quit = handle_window_events(events, window);
 
-    r_clear(render_target, 0xff101010);
+    r_clear(render_target, color32_from_linear(vector4_make(0.2f, 0.3f, 0.3f, 1.0f)));
     r_texture(render_target,        2,        2, 2 + 32,        2+16, texture);
     r_texture(render_target,        2, 2+16 + 2, 2 + 32, 2+16 + 2+48, texture);
     r_texture(render_target, 2+32 + 2,        2,    126, 2+16 + 2+48, texture);
