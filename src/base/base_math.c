@@ -14,6 +14,12 @@ lerp_f32(f32 a, f32 b, f32 t) {
 // NOTE: Vector Operations
 
 internal Vector2
+vector2_zero(void) {
+  Vector2 result = {0};
+  return(result);
+}
+
+internal Vector2
 vector2_make(f32 x, f32 y) {
   Vector2 result = {x, y};
   return(result);
@@ -136,6 +142,12 @@ vector2_norm(Vector2 v) {
 }
 
 internal Vector3
+vector3_zero(void) {
+  Vector3 result = {0};
+  return(result);
+}
+
+internal Vector3
 vector3_make(f32 x, f32 y, f32 z) {
   Vector3 result = {x, y, z};
   return(result);
@@ -250,6 +262,12 @@ vector3_norm2(Vector3 v) {
 internal f32 
 vector3_norm(Vector3 v) {
   f32 result = sqrt_f32(vector3_norm2(v));
+  return(result);
+}
+
+internal Vector4
+vector4_zero(void) {
+  Vector4 result = {0};
   return(result);
 }
 

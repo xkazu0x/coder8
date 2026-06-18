@@ -226,11 +226,16 @@ struct WM_Event_List {
   u64 count;
 };
 
-//////////////////////////
-// NOTE: @one_impl Helpers
+///////////////////////
+// NOTE: Handle Helpers
 
-internal WM_Window wm_window_zero(void);
-internal b32       wm_window_match(WM_Window a, WM_Window b);
+internal WM_Window   wm_window_zero(void);
+internal b32         wm_window_match(WM_Window a, WM_Window b);
+internal Vector2_S32 wm_window_get_size(WM_Window handle);
+
+//////////////////////
+// NOTE: Event Helpers
+
 internal WM_Event *wm_event_list_push(Arena *arena, WM_Event_List *list, WM_Event_Type type);
 
 /////////////////////////////////////////

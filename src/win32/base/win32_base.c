@@ -19,6 +19,32 @@ sleep_ms(u32 ms) {
   Sleep(ms);
 }
 
+///////////////////////////////////////
+// NOTE: @per_os_impl Memory Allocation
+
+internal void *
+memory_reserve(u64 size) {
+  void *result = VirtualAlloc(0, size, MEM_RESERVE, PAGE_READWRITE);
+  return(result);
+}
+
+internal b32
+memory_commit(void *ptr, u64 size) {
+  b32 result = (VirtualAlloc(ptr, size, MEM_COMMIT, PAGE_READWRITE) != 0);
+  return(result);
+}
+
+internal void
+memory_decommit(void *ptr, u64 size) {
+  VirtualFree(ptr, size, MEM_DECOMMIT);
+}
+
+internal void
+memory_release(void *ptr, u64 size) {
+  // NOTE: size not used - not necessary on Windows
+  VirtualFree(ptr, 0, MEM_RELEASE);
+}
+
 /////////////////////////////////
 // NOTE: @per_os_impl System Info
 
@@ -74,30 +100,79 @@ set_current_path(String8 path) {
   return(result);
 }
 
-///////////////////////////////////////
-// NOTE: @per_os_impl Memory Allocation
+//////////////////////////
+// NOTE: @per_os_impl File
 
-internal void *
-memory_reserve(u64 size) {
-  void *result = VirtualAlloc(0, size, MEM_RESERVE, PAGE_READWRITE);
-  return(result);
-}
-
-internal b32
-memory_commit(void *ptr, u64 size) {
-  b32 result = (VirtualAlloc(ptr, size, MEM_COMMIT, PAGE_READWRITE) != 0);
+internal File
+file_open(String8 path, File_Flags flags) {
+  File result = {0};
+  Temp scratch = scratch_begin(0, 0);
+  String16 path16 = str16_from_8(scratch.arena, path);
+  DWORD access_flags = 0;
+  DWORD share_mode = 0;
+  DWORD creation_disposition = OPEN_EXISTING;
+  SECURITY_ATTRIBUTES security_attributes = {sizeof(security_attributes), 0, 0};
+  if (flags & FILE_FLAG_READ)        access_flags |= GENERIC_READ;
+  if (flags & FILE_FLAG_WRITE)       access_flags |= GENERIC_WRITE;
+  if (flags & FILE_FLAG_EXECUTE)     access_flags |= GENERIC_EXECUTE;
+  if (flags & FILE_FLAG_SHARE_READ)  share_mode |= FILE_SHARE_READ;
+  if (flags & FILE_FLAG_SHARE_WRITE) share_mode |= FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+  if (flags & FILE_FLAG_WRITE)       creation_disposition |= CREATE_ALWAYS;
+  if (flags & FILE_FLAG_INHERIT)     security_attributes.bInheritHandle = 1;
+  HANDLE handle = CreateFileW((WCHAR *)path16.str, access_flags, share_mode, &security_attributes, creation_disposition, FILE_ATTRIBUTE_NORMAL, 0);
+  if (handle != INVALID_HANDLE_VALUE) {
+    result.data[0] = (u64)handle;
+  } else {
+    DWORD err = GetLastError();
+    (void)err;
+  }
+  scratch_end(scratch);
   return(result);
 }
 
 internal void
-memory_decommit(void *ptr, u64 size) {
-  VirtualFree(ptr, size, MEM_DECOMMIT);
+file_close(File file) {
+  if (!file_match(file, file_zero())) {
+    HANDLE handle = (HANDLE)file.data[0];
+    BOOL result = CloseHandle(handle);
+    (void)result;
+  }
 }
 
-internal void
-memory_release(void *ptr, u64 size) {
-  // NOTE: size not used - not necessary on Windows
-  VirtualFree(ptr, 0, MEM_RELEASE);
+internal u64
+file_read(File file, u64 min, u64 max, void *out_data) {
+  u64 total_read_size = 0;
+  if (!file_match(file, file_zero())) {
+    HANDLE handle = (HANDLE)file.data[0];
+    u8 *ptr = out_data;
+    u64 off = min;
+    while (off != max) {
+      u64 amt64 = max - off;
+      u32 amt32 = (u32)min(MB(32), amt64);
+      DWORD read_size = 0;
+      OVERLAPPED overlapped = {.Offset = (u32)off, .OffsetHigh = (u32)(off >> 32)};
+      if (!ReadFile(handle, ptr, amt32, &read_size, &overlapped)) {
+        break;
+      }
+      ptr += read_size;
+      off += read_size;
+    }
+    total_read_size = off - min;
+  }
+  return(total_read_size);
+}
+
+internal File_Properties
+properties_from_file(File file) {
+  File_Properties result = {0};
+  if (!file_match(file, file_zero())) {
+    HANDLE handle = (HANDLE)file.data[0];
+    BY_HANDLE_FILE_INFORMATION info;
+    if (GetFileInformationByHandle(handle, &info)) {
+      result.size = compose_64bit(info.nFileSizeHigh, info.nFileSizeLow);
+    }
+  }
+  return(result);
 }
 
 ////////////////////

@@ -99,6 +99,8 @@ internal f32 lerp_f32(f32 a, f32 b, f32 t);
 // NOTE: Vector Operations
 
 #define v2(x, y) vector2_make((x), (y))
+
+internal Vector2 vector2_zero(void);
 internal Vector2 vector2_make(f32 x, f32 y);
 internal Vector2 vector2_fill(f32 n);
 internal Vector2 vector2_from_array(f32 *data);
@@ -120,6 +122,8 @@ internal f32 vector2_norm2(Vector2 v);
 internal f32 vector2_norm(Vector2 v);
 
 #define v3(x, y, z) vector3_make((x), (y), (z))
+
+internal Vector3 vector3_zero(void);
 internal Vector3 vector3_make(f32 x, f32 y, f32 z);
 internal Vector3 vector3_fill(f32 n);
 internal Vector3 vector3_from_array(f32 *data);
@@ -141,6 +145,8 @@ internal f32 vector3_norm2(Vector3 v);
 internal f32 vector3_norm(Vector3 v);
 
  #define v4(x, y, z, w) vector4_make((x), (y), (z), (w))
+
+internal Vector4 vector4_zero(void);
 internal Vector4 vector4_make(f32 x, f32 y, f32 z, f32 w);
 internal Vector4 vector4_fill(f32 n);
 internal Vector4 vector4_from_array(f32 *data);

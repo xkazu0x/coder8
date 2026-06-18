@@ -9,6 +9,7 @@
 #include "base_system.c"
 #include "base_process.c"
 #include "base_thread_context.c"
+#include "base_file.c"
 #include "base_entry_point.c"
 
 #if OS_WINDOWS
