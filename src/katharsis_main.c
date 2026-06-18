@@ -7,142 +7,55 @@
 #include <timeapi.h> // NOTE: timeBeginPeriod()
 #pragma comment(lib, "winmm.lib")
 
-typedef struct R_Window R_Window;
-struct R_Window {
-  u64 data[1];
-};
-
-typedef struct R_W32_Window R_W32_Window;
-struct R_W32_Window {
-  R_W32_Window *next;
-  Arena *arena;
-  u32 *pixels;
-  BITMAPINFO bitmap_info;
-  Vector2_S32 last_resolution;
-};
-
-typedef struct R_W32_State R_W32_State;
-struct R_W32_State {
-  Arena *arena;
-  u32 window_count;
-  R_W32_Window *first_free_window;
-};
-
-global R_W32_State *r_w32_state = 0;
-
-internal R_Window
-r_w32_handle_from_window(R_W32_Window *window) {
-  R_Window result = {0};
-  result.data[0] = (u64)window;
-  return(result);
-}
-
-internal R_W32_Window *
-r_w32_window_from_handle(R_Window handle) {
-  R_W32_Window *result = (R_W32_Window *)handle.data[0];
-  return(result);
-}
-
-internal void
-r_init(void) {
-  Arena *arena = arena_alloc();
-  r_w32_state = push_array(arena, R_W32_State, 1);
-  r_w32_state->arena = arena;
-}
-
-internal R_Window
-r_window_equip(WM_Window handle) {
-  R_W32_Window *window = r_w32_state->first_free_window;
-  if (window) {
-    sll_stack_pop(r_w32_state->first_free_window);
-  } else {
-    window = push_array(r_w32_state->arena, R_W32_Window, 1);
-  }
-  memory_zero_struct(window);
-  window->arena = arena_alloc(.flags = ARENA_FLAG_NO_CHAIN);
-  R_Window result = r_w32_handle_from_window(window);
-  return(result);
-}
-
-internal void
-r_window_unequip(WM_Window handle, R_Window equip) {
-  R_W32_Window *window = r_w32_window_from_handle(equip);
-  arena_release(window->arena);
-  sll_stack_push(r_w32_state->first_free_window, window);
-}
-
-internal void
-r_window_begin(WM_Window handle, R_Window equip) {
-  R_W32_Window *window = r_w32_window_from_handle(equip);
-
-  Range2 client_rect = wm_window_get_client_rect(handle);
-  Vector2_S32 resolution = {(s32)(client_rect.x1 - client_rect.x0), (s32)(client_rect.y1 - client_rect.y0)};
-
-  if (window->last_resolution.x != resolution.x ||
-      window->last_resolution.y != resolution.y) {
-    window->last_resolution = resolution;
-    arena_clear(window->arena);
-    window->pixels = push_array(window->arena, u32, window->last_resolution.x*window->last_resolution.y);
-    window->bitmap_info.bmiHeader.biSize = sizeof(window->bitmap_info.bmiHeader);
-    window->bitmap_info.bmiHeader.biWidth = window->last_resolution.x;
-    window->bitmap_info.bmiHeader.biHeight = -window->last_resolution.y;
-    window->bitmap_info.bmiHeader.biPlanes = 1;
-    window->bitmap_info.bmiHeader.biBitCount = 32;
-    window->bitmap_info.bmiHeader.biCompression = BI_RGB;
-  }
-}
-
-internal void
-r_window_end(WM_Window handle, R_Window equip) {
-  R_W32_Window *window = r_w32_window_from_handle(equip);
-  SetDIBitsToDevice(w32_wm_window_from_handle(handle)->hdc,
-                    0,
-                    0,
-                    window->last_resolution.x,
-                    window->last_resolution.y,
-                    0,
-                    0,
-                    0,
-                    window->last_resolution.y,
-                    window->pixels,
-                    &window->bitmap_info,
-                    DIB_RGB_COLORS);
-}
+// internal void
+// r_window_end(WM_Window handle, R_Window equip) {
+//   R_W32_Window *window = r_w32_window_from_handle(equip);
+//   SetDIBitsToDevice(w32_wm_window_from_handle(handle)->hdc,
+//                     0,
+//                     0,
+//                     window->last_resolution.x,
+//                     window->last_resolution.y,
+//                     0,
+//                     0,
+//                     0,
+//                     window->last_resolution.y,
+//                     window->pixels,
+//                     &window->bitmap_info,
+//                     DIB_RGB_COLORS);
+// }
 
 typedef struct R_Tex2D R_Tex2D;
 struct R_Tex2D {
-  u32 w;
-  u32 h;
-  u32 p;
+  s32 w;
+  s32 h;
+  s32 pitch;
   u32 *data;
 };
 
 internal R_Tex2D
-r_tex2d_from_data32(u32 w, u32 h, u32 p, u32 *data) {
+r_tex2d_make(u32 w, u32 h, u32 *data) {
   R_Tex2D result = {0};
   result.w = w;
   result.h = h;
-  result.p = p;
+  result.pitch = w;
   result.data = data;
   return(result);
 }
 
 internal void
-r_clear(R_Window handle, u32 color) {
-  R_W32_Window *window = r_w32_window_from_handle(handle);
-  u32 *row = window->pixels;
-  for (s32 y = 0; y < window->last_resolution.y; y += 1) {
+r_clear(R_Tex2D target, u32 color) {
+  u32 *row = target.data;
+  for (s32 y = 0; y < target.h; y += 1) {
     u32 *pixel = row;
-    for (s32 x = 0; x < window->last_resolution.x; x += 1) {
+    for (s32 x = 0; x < target.w; x += 1) {
       *pixel++ = color;
     }
-    row += window->last_resolution.x;
+    row += target.pitch;
   }
 }
 
 internal void
-r_rect(R_Window handle, s32 x0, s32 y0, s32 x1, s32 y1, u32 color) {
-  R_W32_Window *window = r_w32_window_from_handle(handle);
+r_rect(R_Tex2D target, s32 x0, s32 y0, s32 x1, s32 y1, u32 color) {
   if (x0 > x1) swap_t(s32, x0, x1);
   if (y0 > y1) swap_t(s32, y0, y1);
   s32 min_x = x0;
@@ -151,21 +64,20 @@ r_rect(R_Window handle, s32 x0, s32 y0, s32 x1, s32 y1, u32 color) {
   s32 max_y = y1;
   if (min_x < 0) min_x = 0;
   if (min_y < 0) min_y = 0;
-  if (max_x > window->last_resolution.x) max_x = window->last_resolution.x;
-  if (max_y > window->last_resolution.y) max_y = window->last_resolution.y;
-  u32 *row = window->pixels + min_y*window->last_resolution.x + min_x;
+  if (max_x > target.w) max_x = target.w;
+  if (max_y > target.h) max_y = target.h;
+  u32 *row = target.data + min_y*target.pitch + min_x;
   for (s32 y = min_y; y < max_y; y += 1) {
     u32 *pixel = row;
     for (s32 x = min_x; x < max_x; x += 1) {
       *pixel++ = color;
     }
-    row += window->last_resolution.x;
+    row += target.pitch;
   }
 }
 
 internal void
-r_texture(R_Window handle, s32 x0, s32 y0, s32 x1, s32 y1, R_Tex2D texture) {
-  R_W32_Window *window = r_w32_window_from_handle(handle);
+r_texture(R_Tex2D target, s32 x0, s32 y0, s32 x1, s32 y1, R_Tex2D texture) {
   if (x0 > x1) swap_t(s32, x0, x1);
   if (y0 > y1) swap_t(s32, y0, y1);
   s32 min_x = x0;
@@ -176,10 +88,10 @@ r_texture(R_Window handle, s32 x0, s32 y0, s32 x1, s32 y1, R_Tex2D texture) {
   s32 dy = max_y - min_y;
   if (min_x < 0) min_x = 0;
   if (min_y < 0) min_y = 0;
-  if (max_x > window->last_resolution.x) max_x = window->last_resolution.x;
-  if (max_y > window->last_resolution.y) max_y = window->last_resolution.y;
+  if (max_x > target.w) max_x = target.w;
+  if (max_y > target.h) max_y = target.h;
   u32 *src_row = texture.data;
-  u32 *dst_row = window->pixels + min_y*window->last_resolution.x + min_x;
+  u32 *dst_row = target.data + min_y*target.pitch + min_x;
   for (s32 y = min_y; y < max_y; y += 1) {
     // f32 ny = (f32)(y - min_y)/(f32)dy;
     // s32 ty = (s32)(ny*texture.h);
@@ -191,8 +103,25 @@ r_texture(R_Window handle, s32 x0, s32 y0, s32 x1, s32 y1, R_Tex2D texture) {
       // s32 tx = (s32)(nx*texture.w);
       *dst_pixel++ = *(src_pixel + ((s32)(((f32)(x - min_x)/(f32)dx)*texture.w)));
     }
-    dst_row += window->last_resolution.x;
+    dst_row += target.pitch;
   }
+}
+
+internal void
+r_window_blit(WM_Window handle, R_Tex2D texture) {
+  BITMAPINFO bitmap_info = {0};
+  bitmap_info.bmiHeader.biSize = sizeof(bitmap_info.bmiHeader);
+  bitmap_info.bmiHeader.biWidth = texture.w;
+  bitmap_info.bmiHeader.biHeight = -((s32)texture.h);
+  bitmap_info.bmiHeader.biPlanes = 1;
+  bitmap_info.bmiHeader.biBitCount = 32;
+  bitmap_info.bmiHeader.biCompression = BI_RGB;
+  Vector2_S32 display = wm_window_get_size(handle);
+  StretchDIBits(w32_wm_window_from_handle(handle)->hdc,
+                0, 0, display.x, display.y,
+                0, 0, texture.w, texture.h,
+                texture.data, &bitmap_info,
+                DIB_RGB_COLORS, SRCCOPY);
 }
 
 // internal void
@@ -206,30 +135,53 @@ r_texture(R_Window handle, s32 x0, s32 y0, s32 x1, s32 y1, R_Tex2D texture) {
 //   printf("----------------------------------------\n");
 // }
 
+internal b32
+handle_window_events(WM_Window window, WM_Event_List events) {
+  b32 should_quit = 0;
+  for (WM_Event *event = events.first; event != 0; event = event->next) {
+    switch (event->type) {
+      case WM_EVENT_WINDOW_CLOSE: {
+        should_quit = 1;
+      } break;
+      case WM_EVENT_PRESS: {
+        if (!event->is_repeat && event->key == WM_KEY_Q) {
+          should_quit = 1;
+        }
+        if (!event->is_repeat && event->key == WM_KEY_F11) {
+          b32 is_fullscreen = wm_window_is_fullscreen(window);
+          wm_window_set_fullscreen(window, !is_fullscreen);
+        }
+      }
+    }
+  }
+  return(should_quit);
+}
+
 internal void
 entry_point(int argc, char **argv) {
   timeBeginPeriod(1);
 
   wm_init();
-  r_init();
 
-  // Arena *render_arena = arena_alloc();
-  // u32 *render_data = push_array(render_arena, u32, render_w*render_h);
-  u32 render_w = 2;
-  u32 render_h = 2;
-  u32 render_data[] = {
+  u32 texture_w = 2;
+  u32 texture_h = 2;
+  u32 texture_data[] = {
     0xffff00ff, 0xff000000,
     0xff000000, 0xffff00ff,
   };
-  R_Tex2D texture = r_tex2d_from_data32(render_w, render_h, render_w, render_data);
+  R_Tex2D texture = r_tex2d_make(texture_w, texture_h, texture_data);
+
+  Arena *arena = arena_alloc();
+  u32 render_w = 128;
+  u32 render_h = 128;
+  u32 *render_data = push_array(arena, u32, render_w*render_h);
+  R_Tex2D render_target = r_tex2d_make(render_w, render_h, render_data);
 
   u32 window_scale = 5;
-  u32 window_w = 128*window_scale;
-  u32 window_h = 128*window_scale;
+  u32 window_w = render_w*window_scale;
+  u32 window_h = render_h*window_scale;
   String8 window_name = s("katharsis");
-
   WM_Window window = wm_window_open(window_name, window_w, window_h);
-  R_Window equip = r_window_equip(window);
 
   f32 name_update_time = 0.2f;
   f32 name_update_countdown = name_update_time;
@@ -243,29 +195,13 @@ entry_point(int argc, char **argv) {
     Temp scratch = scratch_begin(0, 0);
 
     WM_Event_List events = wm_get_events(scratch.arena, 0);
-    for (WM_Event *event = events.first; event != 0; event = event->next) {
-      switch (event->type) {
-        case WM_EVENT_WINDOW_CLOSE: {
-          should_quit = 1;
-        } break;
-        case WM_EVENT_PRESS: {
-          if (!event->is_repeat && event->key == WM_KEY_Q) {
-            should_quit = 1;
-          }
-          if (!event->is_repeat && event->key == WM_KEY_F11) {
-            b32 is_fullscreen = wm_window_is_fullscreen(window);
-            wm_window_set_fullscreen(window, !is_fullscreen);
-          }
-        }
-      }
-    }
+    should_quit = handle_window_events(window, events);
 
-    r_window_begin(window, equip);
-    r_clear(equip, 0xff101010);
-    r_texture(equip, 32, 32, 256, 128, texture);
-    r_texture(equip, 32, 300, 32 + 200, 300 + 300, texture);
-    r_texture(equip, 500, 32, 500 + 200, 32 + 128, texture);
-    r_window_end(window, equip);
+    r_clear(render_target, 0xff101010);
+    r_texture(render_target,        2,        2, 2 + 32,        2+16, texture);
+    r_texture(render_target,        2, 2+16 + 2, 2 + 32, 2+16 + 2+48, texture);
+    r_texture(render_target, 2+32 + 2,        2,    126, 2+16 + 2+48, texture);
+    r_window_blit(window, render_target);
 
     u64 raw_time_end = get_time_us();
     u64 raw_us_per_frame = raw_time_end - time_start;
@@ -304,7 +240,6 @@ entry_point(int argc, char **argv) {
     scratch_end(scratch);
   }
 
-  r_window_unequip(window, equip);
   wm_window_close(window);
 
   timeBeginPeriod(0);
