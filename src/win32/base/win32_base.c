@@ -82,17 +82,9 @@ get_current_path(Arena *arena) {
 
 internal b32
 set_current_path(String8 path) {
-  b32 result = 0;
-  if (path.len <= MAX_PATH) {
+  b32 result = 1;
+  if (path.len < (MAX_PATH - 1)) {
     Temp scratch = scratch_begin(0, 0);
-    if (!char_is_slash(path.str[path.len - 1])) {
-      u64 len = path.len + 1;
-      u8 *str = push_array_no_zero(scratch.arena, u8, len + 1);
-      memory_copy(str, path.str, path.len);
-      str[len - 1] = '/';
-      str[len] = 0;
-      path = str8(str, len);
-    }
     String16 path16 = str16_from_8(scratch.arena, path);
     result = SetCurrentDirectoryW(path16.str);
     scratch_end(scratch);
