@@ -192,8 +192,8 @@
 #endif
 #define ptr_from_int(i) (void *)(i)
 
-#define compose_32bit(hi, lo) ((((u32)hi) << 16) | ((u32)lo))
 #define compose_64bit(hi, lo) ((((u64)hi) << 32) | ((u64)lo))
+#define compose_32bit(hi, lo) ((((u32)hi) << 16) | ((u32)lo))
 #define align_up_pow2(x, b)  (((x) + (b) - 1)&(~((b) - 1)))
 #define align_down_pow(x, b) ((x)&(~((b) - 1)))
 
