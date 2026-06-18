@@ -87,6 +87,13 @@ w32_wm_window_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
         result = DefWindowProcW(hwnd, uMsg, wParam, lParam);
       } break;
 
+      case WM_SIZE:
+      case WM_PAINT: {
+        PAINTSTRUCT ps = {0};
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+      } break;
+
       case WM_CLOSE: {
         w32_wm_push_event(WM_EVENT_WINDOW_CLOSE, window);
       } break;
