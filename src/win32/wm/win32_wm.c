@@ -95,7 +95,7 @@ w32_wm_window_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
       } break;
 
       case WM_CLOSE: {
-        w32_wm_push_event(WM_EVENT_WINDOW_CLOSE, window);
+        w32_wm_push_event(WM_EVENT_TYPE_WINDOW_CLOSE, window);
       } break;
 
       case WM_LBUTTONUP:
@@ -106,7 +106,7 @@ w32_wm_window_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
       case WM_LBUTTONDOWN:
       case WM_MBUTTONDOWN:
       case WM_RBUTTONDOWN: {
-        WM_Event *event = w32_wm_push_event(release ? WM_EVENT_RELEASE : WM_EVENT_PRESS, window);
+        WM_Event *event = w32_wm_push_event(release ? WM_EVENT_TYPE_RELEASE : WM_EVENT_TYPE_PRESS, window);
         switch (uMsg) {
           case WM_LBUTTONUP: case WM_LBUTTONDOWN: {event->key = WM_KEY_LEFT_MOUSE_BUTTON;}   break;
           case WM_MBUTTONUP: case WM_MBUTTONDOWN: {event->key = WM_KEY_MIDDLE_MOUSE_BUTTON;} break;
@@ -122,14 +122,14 @@ w32_wm_window_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
       } break;
 
       case WM_MOUSEMOVE: {
-        WM_Event *event = w32_wm_push_event(WM_EVENT_MOUSE_MOVE, window);
+        WM_Event *event = w32_wm_push_event(WM_EVENT_TYPE_MOUSE_MOVE, window);
         event->pos.x = (f32)(s16)LOWORD(lParam);
         event->pos.y = (f32)(s16)HIWORD(lParam);
       } break;
 
       case WM_MOUSEWHEEL: {
         s16 wheel_delta = HIWORD(wParam);
-        WM_Event *event = w32_wm_push_event(WM_EVENT_SCROLL, window);
+        WM_Event *event = w32_wm_push_event(WM_EVENT_TYPE_MOUSE_WHEEL, window);
         POINT p;
         p.x = (s32)(s16)LOWORD(lParam);
         p.y = (s32)(s16)HIWORD(lParam);
@@ -141,7 +141,7 @@ w32_wm_window_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
 
       case WM_MOUSEHWHEEL: {
         s16 wheel_delta = HIWORD(wParam);
-        WM_Event *event = w32_wm_push_event(WM_EVENT_SCROLL, window);
+        WM_Event *event = w32_wm_push_event(WM_EVENT_TYPE_MOUSE_WHEEL, window);
         POINT p;
         p.x = (s32)(s16)LOWORD(lParam);
         p.y = (s32)(s16)HIWORD(lParam);
@@ -177,7 +177,7 @@ w32_wm_window_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
           is_right_sided = 1;
         }
 
-        WM_Event *event = w32_wm_push_event(release ? WM_EVENT_RELEASE : WM_EVENT_PRESS, window);
+        WM_Event *event = w32_wm_push_event(release ? WM_EVENT_TYPE_RELEASE : WM_EVENT_TYPE_PRESS, window);
         event->key = w32_wm_state->key_from_vkey_table[wParam&bitmask8];
         event->is_repeat = is_repeat;
         event->is_right_sided = is_right_sided;
@@ -190,7 +190,7 @@ w32_wm_window_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
       case WM_CHAR: {
         u32 character = (u32)wParam;
         if (character >= 32 && character != 127) {
-          WM_Event *event = w32_wm_push_event(WM_EVENT_TEXT, window);
+          WM_Event *event = w32_wm_push_event(WM_EVENT_TYPE_TEXT_INPUT, window);
           event->character = character;
         }
       } break;
@@ -528,7 +528,7 @@ wm_get_events(Arena *arena, b32 wait) {
       DispatchMessageW(&msg);
       TranslateMessage(&msg);
       if (msg.message == WM_QUIT) {
-        w32_wm_push_event(WM_EVENT_WINDOW_CLOSE, 0);
+        w32_wm_push_event(WM_EVENT_TYPE_WINDOW_CLOSE, 0);
       }
     }
   }

@@ -7,6 +7,10 @@
 #include <timeapi.h> // NOTE: timeBeginPeriod()
 #pragma comment(lib, "winmm.lib")
 
+// TODO:
+// filter by text
+// complete word when pressing tab
+
 ////////////////////
 // NOTE: Byte Parser
 
@@ -249,7 +253,7 @@ normal_from_argb(u32 color) {
 }
 
 internal u32
-color_linear_blend(u32 c0, u32 c1) {
+linear_color_blend(u32 c0, u32 c1) {
   u8 r0, g0, b0, a0;
   u8 r1, g1, b1, a1;
   argb_unpack(c0, &r0, &g0, &b0, &a0);
@@ -340,7 +344,7 @@ r_texture(R_Tex2D target, s32 x0, s32 y0, s32 x1, s32 y1, R_Tex2D texture) {
     for (s32 x = min_x; x < max_x; x += 1) {
       u32 src_color = *(src_pixel + ((s32)(((f32)(x - min_x)/(f32)dx)*texture.w)));
       u32 dst_color = *dst_pixel;
-      *dst_pixel++ = color_linear_blend(dst_color, src_color);
+      *dst_pixel++ = linear_color_blend(dst_color, src_color);
     }
     dst_row += target.pitch;
   }
@@ -526,12 +530,43 @@ r_window_blit(WM_Window handle, R_Tex2D texture) {
   bitmap_info.bmiHeader.biPlanes = 1;
   bitmap_info.bmiHeader.biBitCount = 32;
   bitmap_info.bmiHeader.biCompression = BI_RGB;
-  Vector2_S32 display = wm_window_get_size(handle);
+
+  Vector2_S32 window_size = wm_window_get_size(handle);
+
+  s32 display_w = (s32)(texture.w*((f32)window_size.y/(f32)texture.h));
+  s32 display_h = (s32)(texture.h*((f32)window_size.x/(f32)texture.w));
+
+  if (window_size.x >= display_w) {
+    display_h = window_size.y;
+  } else {
+    display_w = window_size.x;
+  }
+
+  s32 x = (window_size.x - display_w)/2;
+  s32 y = (window_size.y - display_h)/2;
+
   StretchDIBits(w32_wm_window_from_handle(handle)->hdc,
-                0, 0, display.x, display.y,
+                x, y, display_w, display_h,
                 0, 0, texture.w, texture.h,
                 texture.data, &bitmap_info,
                 DIB_RGB_COLORS, SRCCOPY);
+}
+
+internal u8 *
+str8_find_last_slash(String8 string) {
+  u8 *result = 0;
+  if (string.len > 0) {
+    u8 *ptr = string.str + string.len - 1;
+    for (; ptr >= string.str; ptr -= 1) {
+      if (*ptr == '/' || *ptr == '\\') {
+        break;
+      }
+    }
+    if (ptr >= string.str) {
+      result = ptr;
+    }
+  }
+  return(result);
 }
 
 internal void
@@ -547,11 +582,14 @@ entry_point(int argc, char **argv) {
   String8 data_path = path_absolute_dst_from_relative_dst_src(arena, s("../data"), binary_path);
   assert(set_current_path(data_path));
 
-  u64 buffer_size = 0;
-  u8 buffer[32] = {0};
-  assert(initial_path.len <= sizeof(buffer));
-  memory_copy(buffer, initial_path.str, initial_path.len);
-  buffer_size = initial_path.len;
+#define MAX_INPUT_BUFFER_SIZE 32
+  u64 input_buffer_size = 0;
+  u8 input_buffer[MAX_INPUT_BUFFER_SIZE];
+  memory_zero_array(input_buffer);
+
+  assert(initial_path.len <= MAX_INPUT_BUFFER_SIZE);
+  memory_copy(input_buffer, initial_path.str, initial_path.len);
+  input_buffer_size = initial_path.len;
 
   Fixed_Font font = {0};
   {
@@ -586,24 +624,27 @@ entry_point(int argc, char **argv) {
     WM_Event_List events = wm_get_events(scratch.arena, 0);
     for (WM_Event *event = events.first; event != 0; event = event->next) {
       switch (event->type) {
-        case WM_EVENT_WINDOW_CLOSE: {
+        case WM_EVENT_TYPE_WINDOW_CLOSE: {
           should_quit = 1;
         } break;
-        case WM_EVENT_PRESS: {
-          if (!event->is_repeat && event->key == WM_KEY_ESC) {
-            should_quit = 1;
-          }
-          if (!event->is_repeat && event->key == WM_KEY_F11) {
-            b32 is_fullscreen = wm_window_is_fullscreen(window);
-            wm_window_set_fullscreen(window, !is_fullscreen);
+        case WM_EVENT_TYPE_PRESS: {
+          if (!event->is_repeat) {
+            if (event->key == WM_KEY_F11) {
+              b32 is_fullscreen = wm_window_is_fullscreen(window);
+              wm_window_set_fullscreen(window, !is_fullscreen);
+            }
+            if (event->key == WM_KEY_ESC) {
+              input_buffer_size = 0;
+            }
           }
           if (event->key == WM_KEY_BACKSPACE) {
-            if (buffer_size != 0) buffer_size -= 1;
+            if (input_buffer_size != 0) input_buffer_size -= 1;
           }
         } break;
-        case WM_EVENT_TEXT: {
-          if (buffer_size < sizeof(buffer)) {
-            buffer[buffer_size++] = (u8)event->character;
+        case WM_EVENT_TYPE_TEXT_INPUT: {
+          if (input_buffer_size < MAX_INPUT_BUFFER_SIZE) {
+            input_buffer[input_buffer_size] = (u8)event->character;
+            input_buffer_size += 1;
           }
         } break;
       }
@@ -611,52 +652,91 @@ entry_point(int argc, char **argv) {
 
     r_clear(render_target, 0xffff00ff);
 
-    r_rect(render_target, 0, 0, render_target.w, font.glyph_h, 0xff202020);
-    r_rect(render_target, 0, font.glyph_h, render_target.w, render_target.h, 0xff000000);
+    u32 fg0_color = 0xffc1c1c1;
+    u32 fg1_color = 0xff808080;
+    u32 fg2_color = 0xffaa2020;
+    u32 bg0_color = 0xff000000;
+    u32 bg1_color = 0xff101010;
 
-      Vector4 white_color = normal_from_argb(0xffc1c1c1);
-      Vector4 gray_color = normal_from_argb(0xff707070);
-      Vector4 red_color = normal_from_argb(0xffaa2020);
+    { // NOTE: background
+      r_rect(render_target, 0, 0, render_target.w, font.glyph_h, bg1_color);
+      r_rect(render_target, 0, font.glyph_h, render_target.w, render_target.h, bg0_color);
+    }
 
     {
-      String8 input_path  = str8(buffer, buffer_size);
-      String8 search_path = str8_chop_last_slash(input_path);
+      String8 input_text  = str8(input_buffer, input_buffer_size);
+      String8 path_text   = {0};
+      String8 search_text = input_text;
+      u8 *last_slash = str8_find_last_slash(input_text);
+      if (last_slash != 0) {
+        path_text   = str8_range(input_text.str, last_slash + 1);
+        search_text = str8_range(last_slash + 1, input_text.str + input_text.len);
+      }
 
       s32 x = 0, y = 0;
-      r_text_color_mask(render_target, x, y, input_path, font, white_color, 0xffff00ff);
+      r_text_color_mask(render_target, x, y, path_text, font, normal_from_argb(fg0_color), 0xffff00ff);
+      x += (s32)(font.glyph_w*path_text.len);
+      r_text_color_mask(render_target, x, y, search_text, font, normal_from_argb(fg2_color), 0xffff00ff);
       y += font.glyph_h;
-      r_text_color_mask(render_target, x, y, search_path, font, white_color, 0xffff00ff);
+      x = 0;
+
+      r_text_color_mask(render_target, x, y, input_text, font, normal_from_argb(fg1_color), 0xffff00ff);
       y += font.glyph_h;
 
+      typedef struct File_Info_Node File_Info_Node;
+      struct File_Info_Node {
+        File_Info_Node *next;
+        File_Info info;
+      };
+      File_Info_Node *first_directory = 0;
+      File_Info_Node *last_directory = 0;
+      File_Info_Node *first_file = 0;
+      File_Info_Node *last_file = 0;
+
       File_Info file_info = {0};
-      File_Iter file_iter = file_iter_begin(scratch.arena, search_path);
+      File_Iter file_iter = file_iter_begin(scratch.arena, path_text);
       while (file_iter_next(scratch.arena, file_iter, &file_info)) {
-        Vector4 color = white_color;
+        File_Info_Node *n = push_array(scratch.arena, File_Info_Node, 1);
+        n->info = file_info;
         if (file_info.props.flags & FILE_PROPERTY_FLAG_IS_DIRECTORY) {
-          color = gray_color;
+          sll_queue_push(first_directory, last_directory, n);
         } else {
-          String8 file_extension = str8_skip_last_dot(file_info.name);
-          if (str8_match(file_extension, s("exe")) ||
-              str8_match(file_extension, s("bat"))) {
-            color = red_color;
-          }
+          sll_queue_push(first_file, last_file, n);
         }
-        r_text_color_mask(render_target, x, y, file_info.name, font, color, 0xffff00ff);
-        y += font.glyph_h;
       }
       file_iter_end(file_iter);
+
+      for (File_Info_Node *n = first_directory; n != 0; n = n->next) {
+        Temp s = scratch_begin(&scratch.arena, 1);
+        String8 name = str8_cat(s.arena, n->info.name, s("/"));
+        r_text_color_mask(render_target, x, y, name, font, normal_from_argb(fg1_color), 0xffff00ff);
+        y += font.glyph_h;
+        scratch_end(s);
+      }
+
+      for (File_Info_Node *n = first_file; n != 0; n = n->next) {
+        u32 color = fg0_color;
+        String8 file_name = n->info.name;
+        String8 file_extension = str8_skip_last_dot(file_name);
+        if (str8_match(file_extension, s("exe")) ||
+            str8_match(file_extension, s("bat"))) {
+          color = fg2_color;
+        }
+        r_text_color_mask(render_target, x, y, file_name, font, normal_from_argb(color), 0xffff00ff);
+        y += font.glyph_h;
+      }
     }
 
     {
       Temp s = scratch_begin(&scratch.arena, 1);
       String8 fps = str8f(s.arena, "fps: %.2f %.2f", 1.0f/us_to_sec(last_us_per_frame), 1.0f/us_to_sec(last_raw_us_per_frame));
-      r_text_color_mask(render_target, 0, render_target.h - font.glyph_h*2, fps, font, white_color, 0xffff00ff);
+      r_text_color_mask(render_target, 0, render_target.h - font.glyph_h*2, fps, font, normal_from_argb(fg0_color), 0xffff00ff);
       scratch_end(s);
     }
     {
       Temp s = scratch_begin(&scratch.arena, 1);
       String8 ms  = str8f(s.arena, " ms: %.2f %.2f", us_to_ms(last_us_per_frame), us_to_ms(last_raw_us_per_frame));
-      r_text_color_mask(render_target, 0, render_target.h - font.glyph_h, ms, font, white_color, 0xffff00ff);
+      r_text_color_mask(render_target, 0, render_target.h - font.glyph_h, ms, font, normal_from_argb(fg0_color), 0xffff00ff);
       scratch_end(s);
     }
 
