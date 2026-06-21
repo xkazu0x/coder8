@@ -132,7 +132,7 @@ str32_range(u32 *first, u32 *one_past_last) {
 }
 
 internal String8
-str8_cstr(char *cstr) {
+str8_cstr(u8 *cstr) {
   String8 result = {(u8 *)cstr, cstr8_len((u8 *)cstr)};
   return(result);
 }
@@ -165,6 +165,20 @@ str8_match(String8 a, String8 b) {
         result = 0;
         break;
       }
+    }
+  }
+  return(result);
+}
+
+internal u64
+str8_find_first(String8 s, u8 c) {
+  u64 result = 0;
+  u8 *ptr = s.str;
+  u8 *opl = ptr + s.len;
+  for (; ptr < opl; ptr += 1) {
+    if (*ptr == c) {
+      result = ptr - s.str;
+      break;
     }
   }
   return(result);
@@ -322,6 +336,28 @@ str8_list_concat_in_place(String8_List *dst, String8_List *src) {
     }
     memory_zero_struct(src);
   }
+}
+
+/////////////////////
+// NOTE: String Array
+
+internal String8_Array
+str8_array_zero(void) {
+  String8_Array result = {0};
+  return(result);
+}
+
+internal String8_Array
+str8_array_from_list(Arena *arena, String8_List *list) {
+  String8_Array result = {0};
+  result.count = list->node_count;
+  result.byte_count = list->byte_count;
+  result.data = push_array(arena, String8, result.count);
+  u64 idx = 0;
+  for (String8_Node *n = list->first; n != 0; n = n->next, idx += 1) {
+    result.data[idx] = n->string;
+  }
+  return(result);
 }
 
 ///////////////////////////////////

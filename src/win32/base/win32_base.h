@@ -13,6 +13,19 @@
 #include <windows.h>
 #pragma comment(lib, "user32")
 
+///////////////////
+// NOTE: File Types
+
+typedef struct W32_File_Iter W32_File_Iter;
+struct W32_File_Iter {
+  HANDLE handle;
+  WIN32_FIND_DATAW find_data;
+  String8_Array drive_strings;
+  u64 drive_strings_iter_idx;
+  b32 is_volume_iter;
+  b32 should_stop;
+};
+
 /////////////////////
 // NOTE: Global State
 

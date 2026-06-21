@@ -1,6 +1,31 @@
 #ifndef WIN32_BASE_C
 #define WIN32_BASE_C
 
+/////////////////////
+// NOTE: File Helpers
+
+internal File_Iter
+w32_handle_from_file_iter(W32_File_Iter *iter) {
+  File_Iter result = {0};
+  result.data[0] = (u64)iter;
+  return(result);
+}
+
+internal W32_File_Iter *
+w32_file_iter_from_handle(File_Iter handle) {
+  W32_File_Iter *result = (W32_File_Iter *)handle.data[0];
+  return(result);
+}
+
+internal File_Property_Flags
+w32_file_property_flags_from_dwFileAttributes(DWORD dwFileAttributes) {
+  File_Property_Flags result = 0;
+  if (dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+    result |= FILE_PROPERTY_FLAG_IS_DIRECTORY;
+  }
+  return(result);
+}
+
 //////////////////////////
 // NOTE: @per_os_impl Time
 
@@ -161,10 +186,88 @@ properties_from_file(File file) {
     HANDLE handle = (HANDLE)file.data[0];
     BY_HANDLE_FILE_INFORMATION info;
     if (GetFileInformationByHandle(handle, &info)) {
-      result.size = compose_64bit(info.nFileSizeHigh, info.nFileSizeLow);
+      u32 size_lo = info.nFileSizeLow;
+      u32 size_hi = info.nFileSizeHigh;
+      result.size = compose_64bit(size_hi, size_lo);
+      result.flags = w32_file_property_flags_from_dwFileAttributes(info.dwFileAttributes);
     }
   }
   return(result);
+}
+
+internal File_Iter
+file_iter_begin(Arena *arena, String8 path) {
+  Temp scratch = scratch_begin(&arena, 1);
+  String8 path_with_wildcard = str8_cat(scratch.arena, path, str8_lit("\\*"));
+  String16 path16 = str16_from_8(scratch.arena, path_with_wildcard);
+  W32_File_Iter *iter = push_array(arena, W32_File_Iter, 1);
+  if (path.len == 0) {
+    iter->is_volume_iter = 1;
+    WCHAR str[512];
+    DWORD len = GetLogicalDriveStringsW(sizeof(str), str);
+    String8_List drive_strings = {0};
+    for (u64 off = 0; off < (u64)len;) {
+      String16 next_drive_string_16 = str16_cstr((u16 *)str+off);
+      off += next_drive_string_16.len + 1;
+      String8 next_drive_string = str8_from_16(arena, next_drive_string_16);
+      next_drive_string = str8_chop_last_slash(next_drive_string);
+      str8_list_push(scratch.arena, &drive_strings, next_drive_string);
+    }
+    iter->drive_strings = str8_array_from_list(arena, &drive_strings);
+    iter->drive_strings_iter_idx = 0;
+  } else {
+    iter->handle = FindFirstFileExW((WCHAR *)path16.str, FindExInfoBasic, &iter->find_data, FindExSearchNameMatch, 0, FIND_FIRST_EX_LARGE_FETCH);
+  }
+  scratch_end(scratch);
+  File_Iter result = w32_handle_from_file_iter(iter);
+  return(result);
+}
+
+internal b32
+file_iter_next(Arena *arena, File_Iter handle, File_Info *info_out) {
+  b32 result = 0;
+  W32_File_Iter *iter = w32_file_iter_from_handle(handle);
+  switch (iter->is_volume_iter) {
+    default:
+    case 0: {
+      if (!iter->should_stop && iter->handle != INVALID_HANDLE_VALUE) {
+        WCHAR *file_name = iter->find_data.cFileName;
+        u32 size_lo = iter->find_data.nFileSizeLow;
+        u32 size_hi = iter->find_data.nFileSizeHigh;
+        DWORD attributes = iter->find_data.dwFileAttributes;
+        info_out->name = str8_from_16(arena, str16_cstr((u16 *)file_name));
+        info_out->props.size = compose_64bit(size_hi, size_lo);
+        info_out->props.flags = w32_file_property_flags_from_dwFileAttributes(attributes);
+        result = 1;
+        if (!FindNextFileW(iter->handle, &iter->find_data)) {
+          iter->should_stop = 1;
+        }
+      }
+    } break;
+    case 1: {
+      result = iter->drive_strings_iter_idx < iter->drive_strings.count;
+      if (result != 0) {
+        memory_zero_struct(info_out);
+        info_out->name = iter->drive_strings.data[iter->drive_strings_iter_idx];
+        info_out->props.flags |= FILE_PROPERTY_FLAG_IS_DIRECTORY;
+        iter->drive_strings_iter_idx += 1;
+      }
+    } break;
+  }
+  if (!result) {
+    iter->should_stop = 1;
+  }
+  return(result);
+}
+
+internal void
+file_iter_end(File_Iter handle) {
+  W32_File_Iter *iter = w32_file_iter_from_handle(handle);
+  HANDLE handle_zero;
+  memory_zero_struct(&handle_zero);
+  if (!memory_match_struct(&handle_zero, &iter->handle)) {
+    FindClose(iter->handle);
+  }
 }
 
 ////////////////////

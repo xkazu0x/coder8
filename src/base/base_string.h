@@ -22,8 +22,8 @@ struct String32 {
   u64 len;
 };
 
-//////////////////////////
-// NOTE: String List Types
+//////////////////////////////////
+// NOTE: String List & Array Types
 
 typedef struct String8_Node String8_Node;
 struct String8_Node {
@@ -36,6 +36,13 @@ struct String8_List {
   String8_Node *first;
   String8_Node *last;
   u64 node_count;
+  u64 byte_count;
+};
+
+typedef struct String8_Array String8_Array;
+struct String8_Array {
+  String8 *data;
+  u64 count;
   u64 byte_count;
 };
 
@@ -113,7 +120,7 @@ internal String8  str8_range(u8 *first, u8 *one_past_last);
 internal String16 str16_range(u16 *first, u16 *one_past_last);
 internal String32 str32_range(u32 *first, u32 *one_past_last);
 
-internal String8  str8_cstr(char *cstr);
+internal String8  str8_cstr(u8 *cstr);
 internal String16 str16_cstr(u16 *cstr);
 internal String32 str32_cstr(u32 *cstr);
 
@@ -123,6 +130,7 @@ internal String32 str32_cstr(u32 *cstr);
 #define str8_match_lit(a_lit, b) str8_match(str8_lit(a_lit), (b))
 #define str8_match_cstr(a_cstr, b) str8_match(str8_cstr(a_cstr), (b))
 internal b32 str8_match(String8 a, String8 b);
+internal u64 str8_find_first(String8 s, u8 c);
 
 ///////////////////////
 // NOTE: String Slicing
@@ -151,6 +159,12 @@ internal String8_Node *str8_list_push_copy(Arena *arena, String8_List *list, Str
 internal String8_Node *str8_list_pushf(Arena *arena, String8_List *list, char *fmt, ...);
 internal String8_List  str8_list_copy(Arena *arena, String8_List *list);
 internal void          str8_list_concat_in_place(String8_List *dst, String8_List *src);
+
+/////////////////////
+// NOTE: String Array
+
+internal String8_Array str8_array_zero(void);
+internal String8_Array str8_array_from_list(Arena *arena, String8_List *list);
 
 ///////////////////////////////////
 // NOTE: String Splitting & Joining
