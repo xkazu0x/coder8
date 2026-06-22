@@ -9,6 +9,7 @@
 
 // TODO:
 // filter by text
+// select files
 // complete word when pressing tab
 
 ////////////////////
@@ -197,6 +198,7 @@ struct Fixed_Font {
   u32 pitch;
   u32 glyph_w;
   u32 glyph_h;
+  u32 *glyph_idx_from_char_table;
   u32 **glyph_table;
 };
 
@@ -214,6 +216,7 @@ fixed_font_from_image(Arena *arena, void *image_data, u32 image_w, u32 image_h, 
     u32 glyph_y = (i/glyph_count_x);
     font.glyph_table[i] = (u32 *)image_data + glyph_y*glyph_h*image_w + glyph_x*glyph_w;
   }
+
   return(font);
 }
 
@@ -583,13 +586,15 @@ entry_point(int argc, char **argv) {
   assert(set_current_path(data_path));
 
 #define MAX_INPUT_BUFFER_SIZE 32
-  u64 input_buffer_size = 0;
+  u32 input_cursor = 0;
+  u32 input_buffer_size = 0;
   u8 input_buffer[MAX_INPUT_BUFFER_SIZE];
   memory_zero_array(input_buffer);
 
   assert(initial_path.len <= MAX_INPUT_BUFFER_SIZE);
   memory_copy(input_buffer, initial_path.str, initial_path.len);
-  input_buffer_size = initial_path.len;
+  input_buffer_size = (u32)initial_path.len;
+  input_cursor = input_buffer_size;
 
   Fixed_Font font = {0};
   {
@@ -635,16 +640,39 @@ entry_point(int argc, char **argv) {
             }
             if (event->key == WM_KEY_ESC) {
               input_buffer_size = 0;
+              input_cursor = 0;
             }
           }
           if (event->key == WM_KEY_BACKSPACE) {
-            if (input_buffer_size != 0) input_buffer_size -= 1;
+            if (input_cursor > 0 && input_buffer_size > 0) {
+              u8 *src = input_buffer + input_cursor;
+              u8 *dst = src - 1;
+              u32 amt = input_buffer_size - input_cursor;
+              memory_copy(dst, src, amt);
+              input_buffer_size -= 1;
+              input_cursor -= 1;
+            }
+          }
+          if (event->key == WM_KEY_LEFT) {
+            if (input_cursor > 0) {
+              input_cursor -= 1;
+            }
+          }
+          if (event->key == WM_KEY_RIGHT) {
+            if (input_cursor < input_buffer_size) {
+              input_cursor += 1;
+            }
           }
         } break;
         case WM_EVENT_TYPE_TEXT_INPUT: {
           if (input_buffer_size < MAX_INPUT_BUFFER_SIZE) {
-            input_buffer[input_buffer_size] = (u8)event->character;
+            u8 *src = input_buffer + input_cursor;
+            u8 *dst = src + 1;
+            u32 amt = input_buffer_size - input_cursor;
+            memory_copy(dst, src, amt);
+            input_buffer[input_cursor] = (u8)event->character;
             input_buffer_size += 1;
+            input_cursor += 1;
           }
         } break;
       }
@@ -661,6 +689,12 @@ entry_point(int argc, char **argv) {
     { // NOTE: background
       r_rect(render_target, 0, 0, render_target.w, font.glyph_h, bg1_color);
       r_rect(render_target, 0, font.glyph_h, render_target.w, render_target.h, bg0_color);
+    }
+
+    { // NOTE: cursor
+      s32 x = (s32)(font.glyph_w*input_cursor);
+      s32 y = 0;
+      r_rect(render_target, x, y, x + font.glyph_w, font.glyph_h, fg1_color);
     }
 
     {
