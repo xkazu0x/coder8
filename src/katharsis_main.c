@@ -198,7 +198,6 @@ struct Fixed_Font {
   u32 pitch;
   u32 glyph_w;
   u32 glyph_h;
-  u32 *glyph_idx_from_char_table;
   u32 **glyph_table;
 };
 
@@ -572,10 +571,127 @@ str8_find_last_slash(String8 string) {
   return(result);
 }
 
+#define TEXT_INPUT_BUFFER_SIZE 32
+typedef struct Text_Input Text_Input;
+struct Text_Input {
+  u64 cursor;
+  u64 buffer_size;
+  u8 buffer[TEXT_INPUT_BUFFER_SIZE];
+};
+
+internal void
+text_input_insert_text(Text_Input *input, String8 text) {
+  if (input->buffer_size + text.len < TEXT_INPUT_BUFFER_SIZE) {
+    memory_copy(input->buffer, text.str, text.len);
+    input->buffer_size += text.len;
+    input->cursor += text.len;
+  }
+}
+
+internal String8
+text_input_get_text(Text_Input *input) {
+  String8 result = str8(input->buffer, input->buffer_size);
+  return(result);
+}
+
+internal u64
+text_input_get_cursor(Text_Input *input) {
+  return(input->cursor);
+}
+
+internal void
+handle_window_events(WM_Event *event, WM_Window window, b32 *should_quit) {
+  switch (event->type) {
+    case WM_EVENT_TYPE_WINDOW_CLOSE: {
+      *should_quit = 1;
+    } break;
+    case WM_EVENT_TYPE_PRESS: {
+      if (!event->is_repeat) {
+        if (event->key == WM_KEY_F11) {
+          b32 is_fullscreen = wm_window_is_fullscreen(window);
+          wm_window_set_fullscreen(window, !is_fullscreen);
+        }
+      }
+    } break;
+  }
+}
+
+internal void
+handle_text_input_events(WM_Event *event, Text_Input *input, b32 *should_quit) {
+  switch (event->type) {
+    case WM_EVENT_TYPE_PRESS: {
+      if (event->key == WM_KEY_ESC) {
+        if (input->buffer_size > 0) {
+          input->buffer_size = 0;
+          input->cursor = 0;
+        } else {
+          *should_quit = 1;
+        }
+      }
+      if (event->key == WM_KEY_BACKSPACE) {
+        if (input->cursor > 0 && input->buffer_size > 0) {
+          u8 *src = input->buffer + input->cursor;
+          u8 *dst = src - 1;
+          u64 amt = input->buffer_size - input->cursor;
+          memory_copy(dst, src, amt);
+          input->buffer_size -= 1;
+          input->cursor -= 1;
+        }
+      }
+      if (event->key == WM_KEY_LEFT) {
+        if (input->cursor > 0) {
+          input->cursor -= 1;
+        }
+      }
+      if (event->key == WM_KEY_RIGHT) {
+        if (input->cursor < input->buffer_size) {
+          input->cursor += 1;
+        }
+      }
+    } break;
+    case WM_EVENT_TYPE_TEXT_INPUT: {
+      if (input->buffer_size < TEXT_INPUT_BUFFER_SIZE) {
+        u8 *src = input->buffer + input->cursor;
+        u8 *dst = src + 1;
+        u64 amt = input->buffer_size - input->cursor;
+        memory_copy(dst, src, amt);
+        input->buffer[input->cursor] = (u8)event->character;
+        input->buffer_size += 1;
+        input->cursor += 1;
+      }
+    } break;
+  }
+}
+
+#define MASK_COLOR 0xffff00ff
+#define FG0_COLOR  0xffc1c1c1
+#define FG1_COLOR  0xff808080
+#define FG2_COLOR  0xffaa2020
+#define BG0_COLOR  0xff000000
+#define BG1_COLOR  0xff101010
+
+typedef struct Time_Info Time_Info;
+struct Time_Info {
+  u64 last_raw_us_per_frame;
+  u64 last_us_per_frame;
+};
+
+internal void
+time_info_draw(R_Tex2D target, Time_Info info, Fixed_Font font) {
+  Temp scratch = scratch_begin(0, 0);
+
+  String8 fps = str8f(scratch.arena, "fps: %.2f %.2f", 1.0f/us_to_sec(info.last_us_per_frame), 1.0f/us_to_sec(info.last_raw_us_per_frame));
+  String8 ms  = str8f(scratch.arena, " ms: %.2f %.2f", us_to_ms(info.last_us_per_frame), us_to_ms(info.last_raw_us_per_frame));
+
+  r_text_color_mask(target, 0, target.h - font.glyph_h*2, fps, font, normal_from_argb(FG0_COLOR), MASK_COLOR);
+  r_text_color_mask(target, 0, target.h - font.glyph_h, ms, font, normal_from_argb(FG0_COLOR), MASK_COLOR);
+
+  scratch_end(scratch);
+}
+
 internal void
 entry_point(int argc, char **argv) {
   timeBeginPeriod(1);
-
   wm_init();
 
   Arena *arena = arena_alloc();
@@ -584,17 +700,6 @@ entry_point(int argc, char **argv) {
   String8 binary_path = get_process_info()->binary_path;
   String8 data_path = path_absolute_dst_from_relative_dst_src(arena, s("../data"), binary_path);
   assert(set_current_path(data_path));
-
-#define MAX_INPUT_BUFFER_SIZE 32
-  u32 input_cursor = 0;
-  u32 input_buffer_size = 0;
-  u8 input_buffer[MAX_INPUT_BUFFER_SIZE];
-  memory_zero_array(input_buffer);
-
-  assert(initial_path.len <= MAX_INPUT_BUFFER_SIZE);
-  memory_copy(input_buffer, initial_path.str, initial_path.len);
-  input_buffer_size = (u32)initial_path.len;
-  input_cursor = input_buffer_size;
 
   Fixed_Font font = {0};
   {
@@ -614,9 +719,10 @@ entry_point(int argc, char **argv) {
   String8 window_name = s("katharsis");
   WM_Window window = wm_window_open(window_name, window_w, window_h);
 
-  u64 last_us_per_frame = 0;
-  u64 last_raw_us_per_frame = 0;
+  Text_Input input = {0};
+  text_input_insert_text(&input, initial_path);
 
+  Time_Info time_info = {0};
   f32 target_hz = wm_get_system_info()->default_refresh_rate;
   // f32 dt = 1.0f/target_hz;
 
@@ -628,79 +734,22 @@ entry_point(int argc, char **argv) {
 
     WM_Event_List events = wm_get_events(scratch.arena, 0);
     for (WM_Event *event = events.first; event != 0; event = event->next) {
-      switch (event->type) {
-        case WM_EVENT_TYPE_WINDOW_CLOSE: {
-          should_quit = 1;
-        } break;
-        case WM_EVENT_TYPE_PRESS: {
-          if (!event->is_repeat) {
-            if (event->key == WM_KEY_F11) {
-              b32 is_fullscreen = wm_window_is_fullscreen(window);
-              wm_window_set_fullscreen(window, !is_fullscreen);
-            }
-            if (event->key == WM_KEY_ESC) {
-              input_buffer_size = 0;
-              input_cursor = 0;
-            }
-          }
-          if (event->key == WM_KEY_BACKSPACE) {
-            if (input_cursor > 0 && input_buffer_size > 0) {
-              u8 *src = input_buffer + input_cursor;
-              u8 *dst = src - 1;
-              u32 amt = input_buffer_size - input_cursor;
-              memory_copy(dst, src, amt);
-              input_buffer_size -= 1;
-              input_cursor -= 1;
-            }
-          }
-          if (event->key == WM_KEY_LEFT) {
-            if (input_cursor > 0) {
-              input_cursor -= 1;
-            }
-          }
-          if (event->key == WM_KEY_RIGHT) {
-            if (input_cursor < input_buffer_size) {
-              input_cursor += 1;
-            }
-          }
-        } break;
-        case WM_EVENT_TYPE_TEXT_INPUT: {
-          if (input_buffer_size < MAX_INPUT_BUFFER_SIZE) {
-            u8 *src = input_buffer + input_cursor;
-            u8 *dst = src + 1;
-            u32 amt = input_buffer_size - input_cursor;
-            memory_copy(dst, src, amt);
-            input_buffer[input_cursor] = (u8)event->character;
-            input_buffer_size += 1;
-            input_cursor += 1;
-          }
-        } break;
-      }
+      handle_window_events(event, window, &should_quit);
+      handle_text_input_events(event, &input, &should_quit);
     }
 
-    r_clear(render_target, 0xffff00ff);
+    r_clear(render_target, 0xff000000);
 
-    u32 fg0_color = 0xffc1c1c1;
-    u32 fg1_color = 0xff808080;
-    u32 fg2_color = 0xffaa2020;
-    u32 bg0_color = 0xff000000;
-    u32 bg1_color = 0xff101010;
-
-    { // NOTE: background
-      r_rect(render_target, 0, 0, render_target.w, font.glyph_h, bg1_color);
-      r_rect(render_target, 0, font.glyph_h, render_target.w, render_target.h, bg0_color);
+    { // NOTE: draw cursor
+      s32 x = (s32)(font.glyph_w*text_input_get_cursor(&input));
+      r_rect(render_target, x, 0, x + font.glyph_w, font.glyph_h, FG1_COLOR);
     }
 
-    { // NOTE: cursor
-      s32 x = (s32)(font.glyph_w*input_cursor);
-      s32 y = 0;
-      r_rect(render_target, x, y, x + font.glyph_w, font.glyph_h, fg1_color);
-    }
-
-    {
-      String8 input_text  = str8(input_buffer, input_buffer_size);
+    { // NOTE: draw text
+      String8 input_text  = text_input_get_text(&input);
       String8 path_text   = {0};
       String8 search_text = input_text;
+
       u8 *last_slash = str8_find_last_slash(input_text);
       if (last_slash != 0) {
         path_text   = str8_range(input_text.str, last_slash + 1);
@@ -708,13 +757,13 @@ entry_point(int argc, char **argv) {
       }
 
       s32 x = 0, y = 0;
-      r_text_color_mask(render_target, x, y, path_text, font, normal_from_argb(fg0_color), 0xffff00ff);
+      r_text_color_mask(render_target, x, y, path_text, font, normal_from_argb(FG0_COLOR), MASK_COLOR);
       x += (s32)(font.glyph_w*path_text.len);
-      r_text_color_mask(render_target, x, y, search_text, font, normal_from_argb(fg2_color), 0xffff00ff);
+      r_text_color_mask(render_target, x, y, search_text, font, normal_from_argb(FG2_COLOR), MASK_COLOR);
       y += font.glyph_h;
       x = 0;
 
-      r_text_color_mask(render_target, x, y, input_text, font, normal_from_argb(fg1_color), 0xffff00ff);
+      r_text_color_mask(render_target, x, y, input_text, font, normal_from_argb(FG1_COLOR), MASK_COLOR);
       y += font.glyph_h;
 
       typedef struct File_Info_Node File_Info_Node;
@@ -743,41 +792,29 @@ entry_point(int argc, char **argv) {
       for (File_Info_Node *n = first_directory; n != 0; n = n->next) {
         Temp s = scratch_begin(&scratch.arena, 1);
         String8 name = str8_cat(s.arena, n->info.name, s("/"));
-        r_text_color_mask(render_target, x, y, name, font, normal_from_argb(fg1_color), 0xffff00ff);
+        r_text_color_mask(render_target, x, y, name, font, normal_from_argb(FG1_COLOR), MASK_COLOR);
         y += font.glyph_h;
         scratch_end(s);
       }
 
       for (File_Info_Node *n = first_file; n != 0; n = n->next) {
-        u32 color = fg0_color;
+        u32 color = FG0_COLOR;
         String8 file_name = n->info.name;
         String8 file_extension = str8_skip_last_dot(file_name);
         if (str8_match(file_extension, s("exe")) ||
             str8_match(file_extension, s("bat"))) {
-          color = fg2_color;
+          color = FG2_COLOR;
         }
-        r_text_color_mask(render_target, x, y, file_name, font, normal_from_argb(color), 0xffff00ff);
+        r_text_color_mask(render_target, x, y, file_name, font, normal_from_argb(color), MASK_COLOR);
         y += font.glyph_h;
       }
     }
 
-    {
-      Temp s = scratch_begin(&scratch.arena, 1);
-      String8 fps = str8f(s.arena, "fps: %.2f %.2f", 1.0f/us_to_sec(last_us_per_frame), 1.0f/us_to_sec(last_raw_us_per_frame));
-      r_text_color_mask(render_target, 0, render_target.h - font.glyph_h*2, fps, font, normal_from_argb(fg0_color), 0xffff00ff);
-      scratch_end(s);
-    }
-    {
-      Temp s = scratch_begin(&scratch.arena, 1);
-      String8 ms  = str8f(s.arena, " ms: %.2f %.2f", us_to_ms(last_us_per_frame), us_to_ms(last_raw_us_per_frame));
-      r_text_color_mask(render_target, 0, render_target.h - font.glyph_h, ms, font, normal_from_argb(fg0_color), 0xffff00ff);
-      scratch_end(s);
-    }
-
+    time_info_draw(render_target, time_info, font);
     r_window_blit(window, render_target);
 
     u64 raw_time_end = get_time_us();
-    last_raw_us_per_frame = raw_time_end - time_start;
+    time_info.last_raw_us_per_frame = raw_time_end - time_start;
 
     { // NOTE: wait to flip
       u64 us_time_start = time_start;
@@ -793,13 +830,12 @@ entry_point(int argc, char **argv) {
     }
 
     u64 time_end = get_time_us();
-    last_us_per_frame = time_end - time_start;
+    time_info.last_us_per_frame = time_end - time_start;
     time_start = time_end;
 
     scratch_end(scratch);
   }
 
   wm_window_close(window);
-
   timeBeginPeriod(0);
 }
