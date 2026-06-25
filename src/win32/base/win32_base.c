@@ -100,7 +100,7 @@ get_current_path(Arena *arena) {
   DWORD len = GetCurrentDirectoryW(0, 0);
   u16 *str = push_array_no_zero(scratch.arena, u16, len + 1);
   len = GetCurrentDirectoryW(len + 1, (WCHAR *)str);
-  String8 result = str8_from_16(arena, str16(str, len));
+  String8 result = str8_from_16(arena, str16_make(str, len));
   scratch_end(scratch);
   return(result);
 }
@@ -120,6 +120,7 @@ set_current_path(String8 path) {
 //////////////////////////
 // NOTE: @per_os_impl File
 
+// NOTE: files
 internal File
 file_open(String8 path, File_Flags flags) {
   File result = {0};
@@ -186,15 +187,14 @@ properties_from_file(File file) {
     HANDLE handle = (HANDLE)file.data[0];
     BY_HANDLE_FILE_INFORMATION info;
     if (GetFileInformationByHandle(handle, &info)) {
-      u32 size_lo = info.nFileSizeLow;
-      u32 size_hi = info.nFileSizeHigh;
-      result.size = compose_64bit(size_hi, size_lo);
+      result.size = compose_64bit(info.nFileSizeHigh, info.nFileSizeLow);
       result.flags = w32_file_property_flags_from_dwFileAttributes(info.dwFileAttributes);
     }
   }
   return(result);
 }
 
+// NOTE: directory iteration
 internal File_Iter
 file_iter_begin(Arena *arena, String8 path) {
   Temp scratch = scratch_begin(&arena, 1);
@@ -317,7 +317,7 @@ w32_entry_point_caller(int argc, WCHAR **wargv) {
       u16 str[MAX_COMPUTERNAME_LENGTH + 1] = {0};
       DWORD len = MAX_COMPUTERNAME_LENGTH + 1;
       if (GetComputerNameW(str, &len)) {
-        info->machine_name = str8_from_16(arena, str16(str, len));
+        info->machine_name = str8_from_16(arena, str16_make(str, len));
       }
     }
     {
@@ -327,7 +327,7 @@ w32_entry_point_caller(int argc, WCHAR **wargv) {
         DWORD len = KB(32);
         u16 *str = push_array_no_zero(scratch.arena, u16, len);
         len = GetModuleFileNameW(0, (WCHAR *)str, len);
-        String8 name = str8_from_16(scratch.arena, str16(str, len));
+        String8 name = str8_from_16(scratch.arena, str16_make(str, len));
         String8 name_chopped = str8_chop_last_slash(name);
         info->binary_path = str8_copy(arena, name_chopped);
         scratch_end(scratch);

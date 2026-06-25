@@ -80,7 +80,7 @@ struct String_Join {
 
 typedef struct Unicode_Decode Unicode_Decode;
 struct Unicode_Decode {
-  u32 inc;
+  u32 increment;
   u32 codepoint;
 };
 
@@ -95,6 +95,7 @@ internal b32 char_is_slash(u8 c);
 internal b32 char_is_digit(u8 c);
 internal u8 lower_from_char(u8 c);
 internal u8 upper_from_char(u8 c);
+internal u8 correct_slash_from_char(u8 c);
 
 /////////////////////////////
 // NOTE: C-String Measurement
@@ -108,13 +109,13 @@ internal u64 cstr32_len(u32 *cstr);
 
 #define s(s) str8_lit(s)
 
-#define str8_lit(s)  str8((u8 *)(s), sizeof(s) - 1)
+#define str8_lit(s) str8_make((u8 *)(s), sizeof(s) - 1)
 #define str8_lit_comp(s) {(u8 *)(s), sizeof(s) - 1}
 #define str8_varg(s) (int)((s).len), ((s).str)
 
-internal String8  str8(u8 *str, u64 len);
-internal String16 str16(u16 *str, u64 len);
-internal String32 str32(u32 *str, u64 len);
+internal String8  str8_make(u8 *str, u64 len);
+internal String16 str16_make(u16 *str, u64 len);
+internal String32 str32_make(u32 *str, u64 len);
 
 internal String8  str8_range(u8 *first, u8 *one_past_last);
 internal String16 str16_range(u16 *first, u16 *one_past_last);
@@ -135,17 +136,17 @@ internal u64 str8_find_first(String8 s, u8 c);
 ///////////////////////
 // NOTE: String Slicing
 
-internal String8 str8_substr(String8 string, u64 min, u64 max);
-internal String8 str8_skip(String8 string, u64 amt);
-internal String8 str8_chop(String8 string, u64 amt);
-internal String8 str8_prefix(String8 string, u64 size);
-internal String8 str8_postfix(String8 string, u64 size);
+internal String8 str8_substr(String8 s, u64 min, u64 max);
+internal String8 str8_skip(String8 s, u64 amt);
+internal String8 str8_chop(String8 s, u64 amt);
+internal String8 str8_prefix(String8 s, u64 len);
+internal String8 str8_postfix(String8 s, u64 len);
 
 ////////////////////////////////////
 // NOTE: String Formatting & Copying
 
 internal String8 str8_cat(Arena *arena, String8 a, String8 b);
-internal String8 str8_copy(Arena *arena, String8 string);
+internal String8 str8_copy(Arena *arena, String8 s);
 internal String8 str8fv(Arena *arena, char *fmt, va_list args);
 internal String8 str8f(Arena *arena, char *fmt, ...);
 
@@ -153,12 +154,12 @@ internal String8 str8f(Arena *arena, char *fmt, ...);
 // NOTE: String List
 
 internal String8_Node *str8_list_push_node(String8_List *list, String8_Node *node);
-internal String8_Node *str8_list_push_node_and_set_string(String8_List *list, String8_Node *node, String8 string);
-internal String8_Node *str8_list_push(Arena *arena, String8_List *list, String8 string);
-internal String8_Node *str8_list_push_copy(Arena *arena, String8_List *list, String8 string);
+internal String8_Node *str8_list_push_node_and_set_string(String8_List *list, String8_Node *node, String8 s);
+internal String8_Node *str8_list_push(Arena *arena, String8_List *list, String8 s);
+internal String8_Node *str8_list_push_copy(Arena *arena, String8_List *list, String8 s);
 internal String8_Node *str8_list_pushf(Arena *arena, String8_List *list, char *fmt, ...);
 internal String8_List  str8_list_copy(Arena *arena, String8_List *list);
-internal void          str8_list_concat_in_place(String8_List *dst, String8_List *src);
+internal void          str8_list_concat_in_place(String8_List *list, String8_List *to_push);
 
 /////////////////////
 // NOTE: String Array
@@ -169,19 +170,19 @@ internal String8_Array str8_array_from_list(Arena *arena, String8_List *list);
 ///////////////////////////////////
 // NOTE: String Splitting & Joining
 
-internal String8_List str8_split(Arena *arena, String8 string, u8 *split_chars, u64 num_split_chars, String_Split_Flags flags);
-internal String8_List str8_split_by_string_of_chars(Arena *arena, String8 string, String8 split_chars, String_Split_Flags flags);
+internal String8_List str8_split(Arena *arena, String8 s, u8 *split_chars, u64 num_split_chars, String_Split_Flags flags);
+internal String8_List str8_split_by_string_of_chars(Arena *arena, String8 s, String8 split_chars, String_Split_Flags flags);
 internal String8      str8_list_join(Arena *arena, String8_List *list, String_Join *optional_params);
 
 ////////////////////////////
 // NOTE: String Path Helpers
 
-internal String8 str8_chop_last_slash(String8 string);
-internal String8 str8_skip_last_slash(String8 string);
-internal String8 str8_chop_last_dot(String8 string);
-internal String8 str8_skip_last_dot(String8 string);
+internal String8 str8_chop_last_slash(String8 s);
+internal String8 str8_skip_last_slash(String8 s);
+internal String8 str8_chop_last_dot(String8 s);
+internal String8 str8_skip_last_dot(String8 s);
 
-internal Path_Style   path_style_from_str8(String8 string);
+internal Path_Style   path_style_from_str8(String8 s);
 internal String8_List str8_split_path(Arena *arena, String8 path);
 internal void         str8_path_list_resolve_dots_in_place(String8_List *list, Path_Style style);
 internal String8      str8_path_list_join_by_style(Arena *arena, String8_List *list, Path_Style style);

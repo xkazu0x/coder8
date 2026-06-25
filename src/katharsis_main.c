@@ -7,19 +7,53 @@
 #include <timeapi.h> // NOTE: timeBeginPeriod()
 #pragma comment(lib, "winmm.lib")
 
-// TODO:
-// filter by text
-// select files
-// complete word when pressing tab
+// TODO: Notes
+// [x] filter by text, string search
+// [ ] sort by best match
+// [ ] autocomplete word
 
-////////////////////
-// NOTE: Byte Parser
+//////////////
+// NOTE: Types
 
 typedef struct Byte_Parser Byte_Parser;
 struct Byte_Parser {
   String8 stream;
   u8 *ptr, *opl;
 };
+
+typedef struct Fixed_Font Fixed_Font;
+struct Fixed_Font {
+  String8 chars;
+  u32 atlas_pitch;
+  u32 glyph_w;
+  u32 glyph_h;
+  u32 **glyph_data_from_char_idx_table;
+};
+
+typedef struct R_Texture2D R_Texture2D;
+struct R_Texture2D {
+  s32 w;
+  s32 h;
+  s32 pitch;
+  u32 *data;
+};
+
+#define TEXT_INPUT_BUFFER_SIZE 32
+typedef struct Text_Input Text_Input;
+struct Text_Input {
+  u64 cursor;
+  u64 buffer_size;
+  u8 buffer[TEXT_INPUT_BUFFER_SIZE];
+};
+
+typedef struct Time_Info Time_Info;
+struct Time_Info {
+  u64 last_raw_us_per_frame;
+  u64 last_us_per_frame;
+};
+
+//////////////////////////////
+// NOTE: Byte Parser Functions
 
 internal Byte_Parser
 byte_parser_make(String8 stream) {
@@ -189,38 +223,50 @@ bmp_load(Arena *arena, String8 path, u32 *w, u32 *h) {
   return(result);
 }
 
-///////////////////
-// NOTE: Fixed Font
-
-typedef struct Fixed_Font Fixed_Font;
-struct Fixed_Font {
-  String8 chars;
-  u32 pitch;
-  u32 glyph_w;
-  u32 glyph_h;
-  u32 **glyph_table;
-};
+/////////////////////////////
+// NOTE: Fixed Font Functions
 
 internal Fixed_Font
-fixed_font_from_image(Arena *arena, void *image_data, u32 image_w, u32 image_h, u32 glyph_w, u32 glyph_h, String8 chars) {
+font_from_bmp_load(Arena *arena, String8 path, u32 glyph_w, u32 glyph_h, String8 chars) {
+  u32 image_w, image_h;
+  void *image_data = bmp_load(arena, path, &image_w, &image_h);
   Fixed_Font font = {0};
   font.chars = str8_copy(arena, chars);
-  font.pitch = image_w;
+  font.atlas_pitch = image_w;
   font.glyph_w = glyph_w;
   font.glyph_h = glyph_h;
-  font.glyph_table = push_array(arena, u32 *, chars.len);
+  font.glyph_data_from_char_idx_table = push_array(arena, u32 *, font.chars.len);
   u32 glyph_count_x = image_w/glyph_w;
   for (u32 i = 0; i < chars.len; i += 1) {
     u32 glyph_x = (i%glyph_count_x);
     u32 glyph_y = (i/glyph_count_x);
-    font.glyph_table[i] = (u32 *)image_data + glyph_y*glyph_h*image_w + glyph_x*glyph_w;
+    font.glyph_data_from_char_idx_table[i] = (u32 *)image_data + glyph_y*glyph_h*image_w + glyph_x*glyph_w;
   }
-
   return(font);
+}
+
+internal R_Texture2D
+font_get_glyph(Fixed_Font font, u8 c) {
+  R_Texture2D result = {0};
+  result.w = font.glyph_w;
+  result.h = font.glyph_h;
+  result.pitch = font.atlas_pitch;
+  result.data = font.glyph_data_from_char_idx_table[str8_find_first(font.chars, c)];
+  return(result);
 }
 
 //////////////////////
 // NOTE: Color Helpers
+
+// NOTE: defined colors
+#define MASK_OUT_COLOR    0xffff00ff
+#define BLACK_COLOR       0xff000000
+#define WHITE_COLOR       0xffc1c1c1
+#define GRAY_LIGHT_COLOR  0xff808080
+#define GRAY_DARK_COLOR   0xff101010
+#define GREEN_LIGHT_COLOR 0xffa5aaa7
+#define GREEN_DARK_COLOR  0xff626b67
+#define RED_COLOR         0xffaa2020
 
 internal u32
 argb_pack(u8 r, u8 g, u8 b, u8 a) {
@@ -269,29 +315,21 @@ linear_color_blend(u32 c0, u32 c1) {
   return(result);
 }
 
-///////////////
-// NOTE: Render
+/////////////////////////
+// NOTE: Render Functions
 
-typedef struct R_Tex2D R_Tex2D;
-struct R_Tex2D {
-  s32 w;
-  s32 h;
-  s32 pitch;
-  u32 *data;
-};
-
-internal R_Tex2D
-r_tex2d_make(u32 *data, u32 w, u32 h) {
-  R_Tex2D result = {0};
+internal R_Texture2D
+r_tex2d_alloc(Arena *arena, u32 w, u32 h) {
+  R_Texture2D result = {0};
   result.w = w;
   result.h = h;
   result.pitch = w;
-  result.data = data;
+  result.data = push_array(arena, u32, w*h);
   return(result);
 }
 
 internal void
-r_clear(R_Tex2D target, u32 color) {
+r_clear(R_Texture2D target, u32 color) {
   u32 *row = target.data;
   for (s32 y = 0; y < target.h; y += 1) {
     u32 *pixel = row;
@@ -303,7 +341,7 @@ r_clear(R_Tex2D target, u32 color) {
 }
 
 internal void
-r_rect(R_Tex2D target, s32 x0, s32 y0, s32 x1, s32 y1, u32 color) {
+r_rect(R_Texture2D target, s32 x0, s32 y0, s32 x1, s32 y1, u32 color) {
   if (x0 > x1) swap_t(s32, x0, x1);
   if (y0 > y1) swap_t(s32, y0, y1);
   s32 min_x = x0;
@@ -325,7 +363,7 @@ r_rect(R_Tex2D target, s32 x0, s32 y0, s32 x1, s32 y1, u32 color) {
 }
 
 internal void
-r_texture(R_Tex2D target, s32 x0, s32 y0, s32 x1, s32 y1, R_Tex2D texture) {
+r_texture(R_Texture2D target, s32 x0, s32 y0, s32 x1, s32 y1, R_Texture2D texture) {
   if (x0 > x1) swap_t(s32, x0, x1);
   if (y0 > y1) swap_t(s32, y0, y1);
   s32 min_x = x0;
@@ -353,7 +391,7 @@ r_texture(R_Tex2D target, s32 x0, s32 y0, s32 x1, s32 y1, R_Tex2D texture) {
 }
 
 internal void
-r_texture_mask(R_Tex2D target, s32 x0, s32 y0, s32 x1, s32 y1, R_Tex2D texture, u32 mask) {
+r_texture_mask(R_Texture2D target, s32 x0, s32 y0, s32 x1, s32 y1, R_Texture2D texture, u32 mask) {
   if (x0 > x1) swap_t(s32, x0, x1);
   if (y0 > y1) swap_t(s32, y0, y1);
   s32 min_x = x0;
@@ -383,7 +421,7 @@ r_texture_mask(R_Tex2D target, s32 x0, s32 y0, s32 x1, s32 y1, R_Tex2D texture, 
 }
 
 internal void
-r_texture_color_mask(R_Tex2D target, s32 x0, s32 y0, s32 x1, s32 y1, R_Tex2D texture, Vector4 color, u32 mask) {
+r_texture_color_mask(R_Texture2D target, s32 x0, s32 y0, s32 x1, s32 y1, R_Texture2D texture, Vector4 color, u32 mask) {
   if (x0 > x1) swap_t(s32, x0, x1);
   if (y0 > y1) swap_t(s32, y0, y1);
   s32 min_x = x0;
@@ -428,37 +466,25 @@ r_texture_color_mask(R_Tex2D target, s32 x0, s32 y0, s32 x1, s32 y1, R_Tex2D tex
 }
 
 internal void
-r_char(R_Tex2D target, s32 x, s32 y, u8 c, Fixed_Font font) {
-  R_Tex2D texture = {0};
-  texture.w = font.glyph_w;
-  texture.h = font.glyph_h;
-  texture.pitch = font.pitch;
-  texture.data = font.glyph_table[str8_find_first(font.chars, c)];
-  r_texture(target, x, y, x + texture.w, y + texture.h, texture);
+r_char(R_Texture2D target, s32 x, s32 y, u8 c, Fixed_Font font) {
+  R_Texture2D glyph = font_get_glyph(font, c);
+  r_texture(target, x, y, x+glyph.w, y+glyph.h, glyph);
 }
 
 internal void
-r_char_mask(R_Tex2D target, s32 x, s32 y, u8 c, Fixed_Font font, u32 mask) {
-  R_Tex2D texture = {0};
-  texture.w = font.glyph_w;
-  texture.h = font.glyph_h;
-  texture.pitch = font.pitch;
-  texture.data = font.glyph_table[str8_find_first(font.chars, c)];
-  r_texture_mask(target, x, y, x + texture.w, y + texture.h, texture, mask);
+r_char_mask(R_Texture2D target, s32 x, s32 y, u8 c, Fixed_Font font, u32 mask) {
+  R_Texture2D glyph = font_get_glyph(font, c);
+  r_texture_mask(target, x, y, x+glyph.w, y+glyph.h, glyph, mask);
 }
 
 internal void
-r_char_color_mask(R_Tex2D target, s32 x, s32 y, u8 c, Fixed_Font font, Vector4 color, u32 mask) {
-  R_Tex2D texture = {0};
-  texture.w = font.glyph_w;
-  texture.h = font.glyph_h;
-  texture.pitch = font.pitch;
-  texture.data = font.glyph_table[str8_find_first(font.chars, c)];
-  r_texture_color_mask(target, x, y, x + texture.w, y + texture.h, texture, color, mask);
+r_char_color_mask(R_Texture2D target, s32 x, s32 y, u8 c, Fixed_Font font, Vector4 color, u32 mask) {
+  R_Texture2D glyph = font_get_glyph(font, c);
+  r_texture_color_mask(target, x, y, x+glyph.w, y+glyph.h, glyph, color, mask);
 }
 
 internal void
-r_text(R_Tex2D target, s32 x, s32 y, String8 text, Fixed_Font font) {
+r_text(R_Texture2D target, s32 x, s32 y, String8 text, Fixed_Font font) {
   u32 glyph_x = x;
   u32 glyph_y = y;
   for (u64 i = 0; i < text.len; i += 1) {
@@ -480,7 +506,7 @@ r_text(R_Tex2D target, s32 x, s32 y, String8 text, Fixed_Font font) {
 }
 
 internal void
-r_text_mask(R_Tex2D target, s32 x, s32 y, String8 text, Fixed_Font font, u32 mask) {
+r_text_mask(R_Texture2D target, s32 x, s32 y, String8 text, Fixed_Font font, u32 mask) {
   u32 glyph_x = x;
   u32 glyph_y = y;
   for (u64 i = 0; i < text.len; i += 1) {
@@ -502,7 +528,7 @@ r_text_mask(R_Tex2D target, s32 x, s32 y, String8 text, Fixed_Font font, u32 mas
 }
 
 internal void
-r_text_color_mask(R_Tex2D target, s32 x, s32 y, String8 text, Fixed_Font font, Vector4 color, u32 mask) {
+r_text_color_mask(R_Texture2D target, s32 x, s32 y, String8 text, Fixed_Font font, Vector4 color, u32 mask) {
   u32 glyph_x = x;
   u32 glyph_y = y;
   for (u64 i = 0; i < text.len; i += 1) {
@@ -524,7 +550,7 @@ r_text_color_mask(R_Tex2D target, s32 x, s32 y, String8 text, Fixed_Font font, V
 }
 
 internal void
-r_window_blit(WM_Window handle, R_Tex2D texture) {
+r_window_blit(WM_Window handle, R_Texture2D texture) {
   BITMAPINFO bitmap_info = {0};
   bitmap_info.bmiHeader.biSize = sizeof(bitmap_info.bmiHeader);
   bitmap_info.bmiHeader.biWidth = texture.w;
@@ -554,30 +580,8 @@ r_window_blit(WM_Window handle, R_Tex2D texture) {
                 DIB_RGB_COLORS, SRCCOPY);
 }
 
-internal u8 *
-str8_find_last_slash(String8 string) {
-  u8 *result = 0;
-  if (string.len > 0) {
-    u8 *ptr = string.str + string.len - 1;
-    for (; ptr >= string.str; ptr -= 1) {
-      if (*ptr == '/' || *ptr == '\\') {
-        break;
-      }
-    }
-    if (ptr >= string.str) {
-      result = ptr;
-    }
-  }
-  return(result);
-}
-
-#define TEXT_INPUT_BUFFER_SIZE 32
-typedef struct Text_Input Text_Input;
-struct Text_Input {
-  u64 cursor;
-  u64 buffer_size;
-  u8 buffer[TEXT_INPUT_BUFFER_SIZE];
-};
+/////////////////////////////
+// NOTE: Text Input Functions
 
 internal void
 text_input_insert_text(Text_Input *input, String8 text) {
@@ -590,30 +594,8 @@ text_input_insert_text(Text_Input *input, String8 text) {
 
 internal String8
 text_input_get_text(Text_Input *input) {
-  String8 result = str8(input->buffer, input->buffer_size);
+  String8 result = str8_make(input->buffer, input->buffer_size);
   return(result);
-}
-
-internal u64
-text_input_get_cursor(Text_Input *input) {
-  return(input->cursor);
-}
-
-internal void
-handle_window_events(WM_Event *event, WM_Window window, b32 *should_quit) {
-  switch (event->type) {
-    case WM_EVENT_TYPE_WINDOW_CLOSE: {
-      *should_quit = 1;
-    } break;
-    case WM_EVENT_TYPE_PRESS: {
-      if (!event->is_repeat) {
-        if (event->key == WM_KEY_F11) {
-          b32 is_fullscreen = wm_window_is_fullscreen(window);
-          wm_window_set_fullscreen(window, !is_fullscreen);
-        }
-      }
-    } break;
-  }
 }
 
 internal void
@@ -655,7 +637,8 @@ handle_text_input_events(WM_Event *event, Text_Input *input, b32 *should_quit) {
         u8 *dst = src + 1;
         u64 amt = input->buffer_size - input->cursor;
         memory_copy(dst, src, amt);
-        input->buffer[input->cursor] = (u8)event->character;
+        u8 c = correct_slash_from_char((u8)event->character);
+        input->buffer[input->cursor] = c;
         input->buffer_size += 1;
         input->cursor += 1;
       }
@@ -663,66 +646,269 @@ handle_text_input_events(WM_Event *event, Text_Input *input, b32 *should_quit) {
   }
 }
 
-#define MASK_COLOR 0xffff00ff
-#define FG0_COLOR  0xffc1c1c1
-#define FG1_COLOR  0xff808080
-#define FG2_COLOR  0xffaa2020
-#define BG0_COLOR  0xff000000
-#define BG1_COLOR  0xff101010
-
-typedef struct Time_Info Time_Info;
-struct Time_Info {
-  u64 last_raw_us_per_frame;
-  u64 last_us_per_frame;
-};
+////////////////////////////
+// NOTE: Time Info Functions
 
 internal void
-time_info_draw(R_Tex2D target, Time_Info info, Fixed_Font font) {
+time_info_draw(R_Texture2D target, Time_Info info, Fixed_Font font) {
   Temp scratch = scratch_begin(0, 0);
 
-  String8 fps = str8f(scratch.arena, "fps: %.2f %.2f", 1.0f/us_to_sec(info.last_us_per_frame), 1.0f/us_to_sec(info.last_raw_us_per_frame));
-  String8 ms  = str8f(scratch.arena, " ms: %.2f %.2f", us_to_ms(info.last_us_per_frame), us_to_ms(info.last_raw_us_per_frame));
+  String8 fix = str8f(scratch.arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_us_per_frame), us_to_ms(info.last_us_per_frame));
+  String8 raw = str8f(scratch.arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_raw_us_per_frame), us_to_ms(info.last_raw_us_per_frame));
 
-  r_text_color_mask(target, 0, target.h - font.glyph_h*2, fps, font, normal_from_argb(FG0_COLOR), MASK_COLOR);
-  r_text_color_mask(target, 0, target.h - font.glyph_h, ms, font, normal_from_argb(FG0_COLOR), MASK_COLOR);
+  Vector4 color = normal_from_argb(GREEN_LIGHT_COLOR);
+
+  s32 x = target.w - (s32)fix.len*font.glyph_w;
+  s32 y = target.h - 2*font.glyph_h;
+  r_text_color_mask(target, x, y, fix, font, color, MASK_OUT_COLOR);
+
+  x = target.w - (s32)raw.len*font.glyph_w;
+  y = target.h - font.glyph_h;
+  r_text_color_mask(target, x, y, raw, font, color, MASK_OUT_COLOR);
 
   scratch_end(scratch);
+}
+
+///////////////////////////////////////////////////////////////
+
+internal u8 *
+str8_find_last_slash(String8 string) {
+  u8 *result = 0;
+  if (string.len > 0) {
+    u8 *ptr = string.str + string.len - 1;
+    for (; ptr >= string.str; ptr -= 1) {
+      if (*ptr == '/' || *ptr == '\\') {
+        break;
+      }
+    }
+    if (ptr >= string.str) {
+      result = ptr;
+    }
+  }
+  return(result);
+}
+
+internal void
+handle_window_events(WM_Event *event, WM_Window window, b32 *should_quit) {
+  switch (event->type) {
+    case WM_EVENT_TYPE_WINDOW_CLOSE: {
+      *should_quit = 1;
+    } break;
+    case WM_EVENT_TYPE_PRESS: {
+      if (!event->is_repeat) {
+        if (event->key == WM_KEY_F11) {
+          b32 is_fullscreen = wm_window_is_fullscreen(window);
+          wm_window_set_fullscreen(window, !is_fullscreen);
+        }
+      }
+    } break;
+  }
+}
+
+////////////////
+// NOTE: Globals
+
+#define WINDOW_SCALE 5
+
+global Arena *arena;
+global Text_Input input;
+global Fixed_Font font;
+global R_Texture2D render_target;
+global WM_Window window;
+global Time_Info time_info;
+
+/////////////////////
+// NOTE: Entry Points
+
+internal void
+main_init(void) {
+  Temp scratch = scratch_begin(0, 0);
+  arena = arena_alloc();
+
+  String8 data_path = path_absolute_dst_from_relative_dst_src(arena, s("../data"), get_process_info()->binary_path);
+  assert(set_current_path(data_path));
+
+  String8_List path_list = str8_split_path(scratch.arena, get_process_info()->initial_path);
+  String_Join join_param = {.sep = s("/"), .post = s("/")};
+  String8 init_path = str8_list_join(scratch.arena, &path_list, &join_param);
+  text_input_insert_text(&input, init_path);
+
+  font = font_from_bmp_load(arena, s("images/pico8_font.bmp"), 4, 6, s(" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~ "));
+  render_target = r_tex2d_alloc(arena, 128, 128);
+  window = wm_window_open(s("katharsis"), render_target.w*WINDOW_SCALE, render_target.h*WINDOW_SCALE);
+
+  scratch_end(scratch);
+}
+
+internal b32
+update(void) {
+  b32 should_quit = 0;
+  Temp scratch = scratch_begin(0, 0);
+
+  WM_Event_List events = wm_get_events(scratch.arena, 0);
+  for (WM_Event *event = events.first; event != 0; event = event->next) {
+    handle_window_events(event, window, &should_quit);
+    handle_text_input_events(event, &input, &should_quit);
+  }
+
+  // NOTE: "parse" input text
+  String8 input_text = text_input_get_text(&input);
+  String8 path_text = {0};
+  String8 search_text = input_text;
+  {
+    u8 *last_slash = str8_find_last_slash(input_text);
+    if (last_slash != 0) {
+      path_text = str8_range(input_text.str, last_slash+1);
+      search_text = str8_range(last_slash+1, input_text.str + input_text.len);
+    }
+  }
+
+  r_clear(render_target, BLACK_COLOR);
+
+  { // NOTE: draw input cursor
+    s32 x = (s32)(font.glyph_w*input.cursor);
+    r_rect(render_target, x, 0, x+font.glyph_w, font.glyph_h, WHITE_COLOR);
+  }
+
+  { // NOTE: draw input text
+    s32 x = 0;
+    s32 y = 0;
+    r_text_color_mask(render_target, x, y, path_text, font, normal_from_argb(WHITE_COLOR), MASK_OUT_COLOR);
+    x += (s32)(font.glyph_w*path_text.len);
+    r_text_color_mask(render_target, x, y, search_text, font, normal_from_argb(GREEN_DARK_COLOR), MASK_OUT_COLOR);
+    x = 0;
+    y += font.glyph_h;
+    r_text_color_mask(render_target, x, y, input_text, font, normal_from_argb(GRAY_LIGHT_COLOR), MASK_OUT_COLOR);
+  }
+
+  { // NOTE: draw search result
+    String8_List directories = {0};
+    String8_List files = {0};
+
+    // NOTE: string search and separate directories and files
+    // separate directories and files to draw directories first and files later
+    File_Info info = {0};
+    File_Iter iter = file_iter_begin(arena, path_text);
+    while (file_iter_next(scratch.arena, iter, &info)) {
+      Temp scratch2 = scratch_begin(&scratch.arena, 1);
+      b32 is_directory = (info.props.flags & FILE_PROPERTY_FLAG_IS_DIRECTORY);
+      String8 file_name = info.name;
+      if (is_directory) {
+        file_name = str8_cat(scratch.arena, file_name, s("/"));
+      } else {
+        String8 file_ext = str8_skip_last_dot(file_name);
+        if (str8_match(file_ext, s("exe")) || str8_match(file_ext, s("bat"))) {
+          file_name = str8_cat(scratch.arena, file_name, s("*"));
+        }
+      }
+      u8 *a_ptr = search_text.str;
+      u8 *a_opl = a_ptr + search_text.len;
+      u8 *b_ptr = file_name.str;
+      u8 *b_opl = b_ptr + file_name.len;
+      b32 is_valid = 1;
+      for (; a_ptr < a_opl; a_ptr += 1) {
+        u8 c = *a_ptr;
+        for (; b_ptr < b_opl;) {
+          if (c == *b_ptr++) {
+            break;
+          }
+          if (b_ptr == b_opl) {
+            is_valid = 0;
+          }
+        }
+      }
+      if (is_valid) {
+        if (is_directory) {
+          str8_list_push_copy(scratch.arena, &directories, file_name);
+        } else {
+          str8_list_push_copy(scratch.arena, &files, file_name);
+        }
+      }
+      scratch_end(scratch2);
+    }
+    file_iter_end(iter);
+
+    s32 x = 0;
+    s32 y = font.glyph_h*2;
+
+    // NOTE: draw directories
+    for (String8_Node *n = directories.first; n != 0; n = n->next) {
+      // NOTE: draw normal text
+      String8 name = n->string;
+      r_text_color_mask(render_target, x, y, name, font, normal_from_argb(GRAY_LIGHT_COLOR), MASK_OUT_COLOR);
+
+      // NOTE: draw highlight
+      u8 *a_ptr = search_text.str;
+      u8 *a_opl = a_ptr + search_text.len;
+      u8 *b_ptr = name.str;
+      u8 *b_opl = b_ptr + name.len;
+      for (; a_ptr < a_opl; a_ptr += 1) {
+        u8 c = *a_ptr;
+        for (; b_ptr < b_opl;) {
+          b32 is_match = 0;
+          if (c == *b_ptr++) {
+            r_char_color_mask(render_target, x, y, c, font, normal_from_argb(GREEN_DARK_COLOR), MASK_OUT_COLOR);
+            is_match = 1;
+          }
+          x += font.glyph_w;
+          if (is_match) {
+            break;
+          }
+        }
+      }
+
+      // NOTE: reset coordinates
+      x = 0;
+      y += font.glyph_h;
+    }
+
+    // NOTE: draw files
+    for (String8_Node *n = files.first; n != 0; n = n->next) {
+      // NOTE: draw normal text
+      String8 file_name = n->string;
+      u32 color = (str8_match(str8_postfix(file_name, 1), s("*"))) ? GREEN_LIGHT_COLOR : WHITE_COLOR;
+      r_text_color_mask(render_target, x, y, file_name, font, normal_from_argb(color), MASK_OUT_COLOR);
+
+      // NOTE: draw highlight
+      u8 *a_ptr = search_text.str;
+      u8 *a_opl = a_ptr + search_text.len;
+      u8 *b_ptr = file_name.str;
+      u8 *b_opl = b_ptr + file_name.len;
+      for (; a_ptr < a_opl; a_ptr += 1) {
+        u8 c = *a_ptr;
+        for (; b_ptr < b_opl;) {
+          b32 is_match = 0;
+          if (c == *b_ptr++) {
+            r_char_color_mask(render_target, x, y, c, font, normal_from_argb(GREEN_DARK_COLOR), MASK_OUT_COLOR);
+            is_match = 1;
+          }
+          x += font.glyph_w;
+          if (is_match) {
+            break;
+          }
+        }
+      }
+
+      // NOTE: reset coordinates
+      x = 0;
+      y += font.glyph_h;
+    }
+  }
+
+  time_info_draw(render_target, time_info, font);
+  r_window_blit(window, render_target);
+
+  scratch_end(scratch);
+  return(should_quit);
 }
 
 internal void
 entry_point(int argc, char **argv) {
   timeBeginPeriod(1);
+
   wm_init();
+  main_init();
 
-  Arena *arena = arena_alloc();
-
-  String8 initial_path = get_process_info()->initial_path;
-  String8 binary_path = get_process_info()->binary_path;
-  String8 data_path = path_absolute_dst_from_relative_dst_src(arena, s("../data"), binary_path);
-  assert(set_current_path(data_path));
-
-  Fixed_Font font = {0};
-  {
-    u32 font_image_w, font_image_h;
-    void *font_image_data = bmp_load(arena, s("images/pico8_font.bmp"), &font_image_w, &font_image_h);
-    String8 chars = s(" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~ ");
-    font = fixed_font_from_image(arena, font_image_data, font_image_w, font_image_h, 4, 6, chars);
-  }
-
-  u32 render_w = 128, render_h = 128;
-  u32 *render_data = push_array(arena, u32, render_w*render_h);
-  R_Tex2D render_target = r_tex2d_make(render_data, render_w, render_h);
-
-  u32 window_scale = 5;
-  u32 window_w = render_w*window_scale;
-  u32 window_h = render_h*window_scale;
-  String8 window_name = s("katharsis");
-  WM_Window window = wm_window_open(window_name, window_w, window_h);
-
-  Text_Input input = {0};
-  text_input_insert_text(&input, initial_path);
-
-  Time_Info time_info = {0};
   f32 target_hz = wm_get_system_info()->default_refresh_rate;
   // f32 dt = 1.0f/target_hz;
 
@@ -730,88 +916,7 @@ entry_point(int argc, char **argv) {
   u64 time_start = get_time_us();
 
   for (b32 should_quit = 0; !should_quit;) {
-    Temp scratch = scratch_begin(0, 0);
-
-    WM_Event_List events = wm_get_events(scratch.arena, 0);
-    for (WM_Event *event = events.first; event != 0; event = event->next) {
-      handle_window_events(event, window, &should_quit);
-      handle_text_input_events(event, &input, &should_quit);
-    }
-
-    r_clear(render_target, 0xff000000);
-
-    { // NOTE: draw cursor
-      s32 x = (s32)(font.glyph_w*text_input_get_cursor(&input));
-      r_rect(render_target, x, 0, x + font.glyph_w, font.glyph_h, FG1_COLOR);
-    }
-
-    { // NOTE: draw text
-      String8 input_text  = text_input_get_text(&input);
-      String8 path_text   = {0};
-      String8 search_text = input_text;
-
-      u8 *last_slash = str8_find_last_slash(input_text);
-      if (last_slash != 0) {
-        path_text   = str8_range(input_text.str, last_slash + 1);
-        search_text = str8_range(last_slash + 1, input_text.str + input_text.len);
-      }
-
-      s32 x = 0, y = 0;
-      r_text_color_mask(render_target, x, y, path_text, font, normal_from_argb(FG0_COLOR), MASK_COLOR);
-      x += (s32)(font.glyph_w*path_text.len);
-      r_text_color_mask(render_target, x, y, search_text, font, normal_from_argb(FG2_COLOR), MASK_COLOR);
-      y += font.glyph_h;
-      x = 0;
-
-      r_text_color_mask(render_target, x, y, input_text, font, normal_from_argb(FG1_COLOR), MASK_COLOR);
-      y += font.glyph_h;
-
-      typedef struct File_Info_Node File_Info_Node;
-      struct File_Info_Node {
-        File_Info_Node *next;
-        File_Info info;
-      };
-      File_Info_Node *first_directory = 0;
-      File_Info_Node *last_directory = 0;
-      File_Info_Node *first_file = 0;
-      File_Info_Node *last_file = 0;
-
-      File_Info file_info = {0};
-      File_Iter file_iter = file_iter_begin(scratch.arena, path_text);
-      while (file_iter_next(scratch.arena, file_iter, &file_info)) {
-        File_Info_Node *n = push_array(scratch.arena, File_Info_Node, 1);
-        n->info = file_info;
-        if (file_info.props.flags & FILE_PROPERTY_FLAG_IS_DIRECTORY) {
-          sll_queue_push(first_directory, last_directory, n);
-        } else {
-          sll_queue_push(first_file, last_file, n);
-        }
-      }
-      file_iter_end(file_iter);
-
-      for (File_Info_Node *n = first_directory; n != 0; n = n->next) {
-        Temp s = scratch_begin(&scratch.arena, 1);
-        String8 name = str8_cat(s.arena, n->info.name, s("/"));
-        r_text_color_mask(render_target, x, y, name, font, normal_from_argb(FG1_COLOR), MASK_COLOR);
-        y += font.glyph_h;
-        scratch_end(s);
-      }
-
-      for (File_Info_Node *n = first_file; n != 0; n = n->next) {
-        u32 color = FG0_COLOR;
-        String8 file_name = n->info.name;
-        String8 file_extension = str8_skip_last_dot(file_name);
-        if (str8_match(file_extension, s("exe")) ||
-            str8_match(file_extension, s("bat"))) {
-          color = FG2_COLOR;
-        }
-        r_text_color_mask(render_target, x, y, file_name, font, normal_from_argb(color), MASK_COLOR);
-        y += font.glyph_h;
-      }
-    }
-
-    time_info_draw(render_target, time_info, font);
-    r_window_blit(window, render_target);
+    should_quit = update();
 
     u64 raw_time_end = get_time_us();
     time_info.last_raw_us_per_frame = raw_time_end - time_start;
@@ -832,10 +937,7 @@ entry_point(int argc, char **argv) {
     u64 time_end = get_time_us();
     time_info.last_us_per_frame = time_end - time_start;
     time_start = time_end;
-
-    scratch_end(scratch);
   }
 
-  wm_window_close(window);
   timeBeginPeriod(0);
 }

@@ -50,7 +50,7 @@ internal b32  file_match(File a, File b);
 /////////////////////
 // NOTE: File Helpers
 
-internal String8 string_from_file_min_max(Arena *arena, File file, u64 min, u64 max);
+internal String8 str8_from_file_min_max(Arena *arena, File file, u64 min, u64 max);
 internal String8 data_from_file_path(Arena *arena, String8 path);
 
 //////////////////////////

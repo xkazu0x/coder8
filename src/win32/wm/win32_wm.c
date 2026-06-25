@@ -91,6 +91,7 @@ w32_wm_window_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
       case WM_PAINT: {
         PAINTSTRUCT ps = {0};
         BeginPaint(hwnd, &ps);
+        update();
         EndPaint(hwnd, &ps);
       } break;
 
@@ -344,8 +345,7 @@ wm_get_system_info(void) {
 internal WM_Window
 wm_window_open(String8 name, u32 w, u32 h) {
   // NOTE: make hwnd
-  HWND hwnd = 0;
-  {
+  HWND hwnd = 0; {
     Temp scratch = scratch_begin(0, 0);
     String16 name16 = str16_from_8(scratch.arena, name);
 

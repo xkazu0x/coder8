@@ -20,7 +20,7 @@ file_match(File a, File b) {
 // NOTE: File Helpers
 
 internal String8
-string_from_file_min_max(Arena *arena, File file, u64 min, u64 max) {
+str8_from_file_min_max(Arena *arena, File file, u64 min, u64 max) {
   u64 pre_pos = arena_pos(arena);
   String8 result = {0};
   result.len = max - min;
@@ -37,7 +37,7 @@ internal String8
 data_from_file_path(Arena *arena, String8 path) {
   File file = file_open(path, FILE_FLAG_READ | FILE_FLAG_SHARE_READ);
   File_Properties props = properties_from_file(file);
-  String8 result = string_from_file_min_max(arena, file, 0, props.size);
+  String8 result = str8_from_file_min_max(arena, file, 0, props.size);
   file_close(file);
   return(result);
 }
