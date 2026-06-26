@@ -583,6 +583,23 @@ r_window_blit(WM_Window handle, R_Texture2D texture) {
 /////////////////////////////
 // NOTE: Text Input Functions
 
+internal u8 *
+str8_find_last_slash(String8 string) {
+  u8 *result = 0;
+  if (string.len > 0) {
+    u8 *ptr = string.str + string.len - 1;
+    for (; ptr >= string.str; ptr -= 1) {
+      if (*ptr == '/' || *ptr == '\\') {
+        break;
+      }
+    }
+    if (ptr >= string.str) {
+      result = ptr;
+    }
+  }
+  return(result);
+}
+
 internal void
 text_input_insert_text(Text_Input *input, String8 text) {
   if (input->buffer_size + text.len < TEXT_INPUT_BUFFER_SIZE) {
@@ -604,8 +621,31 @@ handle_text_input_events(WM_Event *event, Text_Input *input, b32 *should_quit) {
     case WM_EVENT_TYPE_PRESS: {
       if (event->key == WM_KEY_ESC) {
         if (input->buffer_size > 0) {
-          input->buffer_size = 0;
-          input->cursor = 0;
+          String8 input_text = text_input_get_text(input);
+          u8 *last_slash = str8_find_last_slash(input_text);
+          if (last_slash) {
+            u8 *opl_slash = last_slash + 1;
+            u8 *ptr_input = input->buffer;
+            u8 *opl_input = ptr_input + input->buffer_size;
+            if (opl_input == opl_slash) {
+              input_text = str8_range(ptr_input, last_slash);
+              last_slash = str8_find_last_slash(input_text);
+              opl_slash = last_slash + 1;
+              if (last_slash) {
+                input->buffer_size = opl_slash - ptr_input;
+                input->cursor = input->buffer_size;
+              } else {
+                input->buffer_size = 0;
+                input->cursor = 0;
+              }
+            } else {
+              input->buffer_size = opl_slash - ptr_input;
+              input->cursor = input->buffer_size;
+            }
+          } else {
+            input->buffer_size = 0;
+            input->cursor = 0;
+          }
         } else {
           *should_quit = 1;
         }
@@ -670,23 +710,6 @@ time_info_draw(R_Texture2D target, Time_Info info, Fixed_Font font) {
 }
 
 ///////////////////////////////////////////////////////////////
-
-internal u8 *
-str8_find_last_slash(String8 string) {
-  u8 *result = 0;
-  if (string.len > 0) {
-    u8 *ptr = string.str + string.len - 1;
-    for (; ptr >= string.str; ptr -= 1) {
-      if (*ptr == '/' || *ptr == '\\') {
-        break;
-      }
-    }
-    if (ptr >= string.str) {
-      result = ptr;
-    }
-  }
-  return(result);
-}
 
 internal void
 handle_window_events(WM_Event *event, WM_Window window, b32 *should_quit) {
@@ -786,6 +809,8 @@ update(void) {
     struct Search_Result {
       String8 string;
       u64 relevance;
+      b32 is_directory;
+      b32 is_executable;
     };
     typedef struct Search_Result_Node Search_Result_Node;
     struct Search_Result_Node {
@@ -797,9 +822,9 @@ update(void) {
       Search_Result_Node *first;
       Search_Result_Node *last;
     };
+
     Search_Result_List directories = {0};
     Search_Result_List files = {0};
-
     { // NOTE: string search and separate directories and files into
       // different lists so we can draw directories first on top of files
       File_Info info = {0};
@@ -809,12 +834,14 @@ update(void) {
 
         String8 file_name = info.name;
         b32 is_directory = (info.props.flags & FILE_PROPERTY_FLAG_IS_DIRECTORY);
+        b32 is_executable = 0;
         if (is_directory) {
           file_name = str8_cat(scratch.arena, file_name, s("/"));
         } else {
-          String8 file_ext = str8_skip_last_dot(file_name);
-          if (str8_match(file_ext, s("exe")) || str8_match(file_ext, s("bat"))) {
+          String8 ext = str8_skip_last_dot(file_name);
+          if (str8_match(ext, s("exe")) || str8_match(ext, s("bat"))) {
             file_name = str8_cat(scratch.arena, file_name, s("*"));
+            is_executable = 1;
           }
         }
 
@@ -845,6 +872,8 @@ update(void) {
           Search_Result_Node *n = push_array(scratch.arena, Search_Result_Node, 1);
           n->v.string = file_name;
           n->v.relevance = relevance;
+          n->v.is_directory = is_directory;
+          n->v.is_executable = is_executable;
           if (is_directory) {
             sll_queue_push(directories.first, directories.last, n);
           } else {
@@ -857,7 +886,8 @@ update(void) {
       file_iter_end(iter);
     }
 
-    { // NOTE: sort list by relevance
+    { // NOTE: sort results by relevance
+      // NOTE: directories
       for_each_node(Search_Result_Node, a, directories.first) {
         for_each_node(Search_Result_Node, b, directories.first) {
           if (a->v.relevance < b->v.relevance) {
@@ -868,6 +898,7 @@ update(void) {
         }
       }
 
+      // NOTE: files
       for_each_node(Search_Result_Node, a, files.first) {
         for_each_node(Search_Result_Node, b, files.first) {
           if (a->v.relevance < b->v.relevance) {
@@ -879,11 +910,11 @@ update(void) {
       }
     }
 
-    { // NOTE: draw search result
+    { // NOTE: draw results
       s32 x = 0;
       s32 y = font.glyph_h*2;
 
-      // NOTE: draw directories
+      // NOTE: directories
       for (Search_Result_Node *n = directories.first; n != 0; n = n->next) {
         // NOTE: draw normal text
         String8 file_name = n->v.string;
@@ -914,11 +945,11 @@ update(void) {
         y += font.glyph_h;
       }
 
-      // NOTE: draw files
+      // NOTE: files
       for (Search_Result_Node *n = files.first; n != 0; n = n->next) {
         // NOTE: draw normal text
         String8 file_name = n->v.string;
-        u32 color = (str8_match(str8_postfix(file_name, 1), s("*"))) ? GREEN_LIGHT_COLOR : WHITE_COLOR;
+        u32 color = (n->v.is_executable) ? GREEN_LIGHT_COLOR : WHITE_COLOR;
         r_text_color_mask(framebuffer, x, y, file_name, font, normal_from_argb(color), MASK_OUT_COLOR);
 
         // NOTE: draw highlight
