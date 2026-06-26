@@ -713,7 +713,7 @@ handle_window_events(WM_Event *event, WM_Window window, b32 *should_quit) {
 global Arena *arena;
 global Text_Input input;
 global Fixed_Font font;
-global R_Texture2D render_target;
+global R_Texture2D framebuffer;
 global WM_Window window;
 global Time_Info time_info;
 
@@ -734,8 +734,8 @@ main_init(void) {
   text_input_insert_text(&input, init_path);
 
   font = font_from_bmp_load(arena, s("images/pico8_font.bmp"), 4, 6, s(" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~ "));
-  render_target = r_tex2d_alloc(arena, 128, 128);
-  window = wm_window_open(s("katharsis"), render_target.w*WINDOW_SCALE, render_target.h*WINDOW_SCALE);
+  framebuffer = r_tex2d_alloc(arena, 128, 128);
+  window = wm_window_open(s("katharsis"), framebuffer.w*WINDOW_SCALE, framebuffer.h*WINDOW_SCALE);
 
   scratch_end(scratch);
 }
@@ -763,140 +763,150 @@ update(void) {
     }
   }
 
-  r_clear(render_target, BLACK_COLOR);
+  r_clear(framebuffer, BLACK_COLOR);
 
   { // NOTE: draw input cursor
     s32 x = (s32)(font.glyph_w*input.cursor);
-    r_rect(render_target, x, 0, x+font.glyph_w, font.glyph_h, WHITE_COLOR);
+    r_rect(framebuffer, x, 0, x+font.glyph_w, font.glyph_h, WHITE_COLOR);
   }
 
   { // NOTE: draw input text
     s32 x = 0;
     s32 y = 0;
-    r_text_color_mask(render_target, x, y, path_text, font, normal_from_argb(WHITE_COLOR), MASK_OUT_COLOR);
+    r_text_color_mask(framebuffer, x, y, path_text, font, normal_from_argb(WHITE_COLOR), MASK_OUT_COLOR);
     x += (s32)(font.glyph_w*path_text.len);
-    r_text_color_mask(render_target, x, y, search_text, font, normal_from_argb(GREEN_DARK_COLOR), MASK_OUT_COLOR);
+    r_text_color_mask(framebuffer, x, y, search_text, font, normal_from_argb(GREEN_DARK_COLOR), MASK_OUT_COLOR);
     x = 0;
     y += font.glyph_h;
-    r_text_color_mask(render_target, x, y, input_text, font, normal_from_argb(GRAY_LIGHT_COLOR), MASK_OUT_COLOR);
+    r_text_color_mask(framebuffer, x, y, input_text, font, normal_from_argb(GRAY_LIGHT_COLOR), MASK_OUT_COLOR);
   }
 
-  { // NOTE: draw search result
+  { // NOTE: search result
     String8_List directories = {0};
     String8_List files = {0};
+    { // NOTE: string search and separate directories and files into
+      // different lists so we can draw directories first on top of files
+      File_Info info = {0};
+      File_Iter iter = file_iter_begin(arena, path_text);
+      while (file_iter_next(scratch.arena, iter, &info)) {
+        Temp scratch2 = scratch_begin(&scratch.arena, 1);
 
-    // NOTE: string search and separate directories and files
-    // separate directories and files to draw directories first and files later
-    File_Info info = {0};
-    File_Iter iter = file_iter_begin(arena, path_text);
-    while (file_iter_next(scratch.arena, iter, &info)) {
-      Temp scratch2 = scratch_begin(&scratch.arena, 1);
-      b32 is_directory = (info.props.flags & FILE_PROPERTY_FLAG_IS_DIRECTORY);
-      String8 file_name = info.name;
-      if (is_directory) {
-        file_name = str8_cat(scratch.arena, file_name, s("/"));
-      } else {
-        String8 file_ext = str8_skip_last_dot(file_name);
-        if (str8_match(file_ext, s("exe")) || str8_match(file_ext, s("bat"))) {
-          file_name = str8_cat(scratch.arena, file_name, s("*"));
-        }
-      }
-      u8 *a_ptr = search_text.str;
-      u8 *a_opl = a_ptr + search_text.len;
-      u8 *b_ptr = file_name.str;
-      u8 *b_opl = b_ptr + file_name.len;
-      b32 is_valid = 1;
-      for (; a_ptr < a_opl; a_ptr += 1) {
-        u8 c = *a_ptr;
-        for (; b_ptr < b_opl;) {
-          if (c == *b_ptr++) {
-            break;
+        String8 file_name = info.name;
+        b32 is_directory = (info.props.flags & FILE_PROPERTY_FLAG_IS_DIRECTORY);
+        if (is_directory) {
+          file_name = str8_cat(scratch.arena, file_name, s("/"));
+        } else {
+          String8 file_ext = str8_skip_last_dot(file_name);
+          if (str8_match(file_ext, s("exe")) || str8_match(file_ext, s("bat"))) {
+            file_name = str8_cat(scratch.arena, file_name, s("*"));
           }
-          if (b_ptr == b_opl) {
+        }
+
+        u8 *a_ptr = search_text.str;
+        u8 *a_opl = a_ptr + search_text.len;
+        u8 *b_ptr = file_name.str;
+        u8 *b_opl = b_ptr + file_name.len;
+        b32 is_valid = 1;
+        for (; a_ptr < a_opl; a_ptr += 1) {
+          if (b_ptr < b_opl) {
+            for (;;) {
+              if (*a_ptr == *b_ptr++) {
+                break;
+              }
+              if (b_ptr == b_opl) {
+                is_valid = 0;
+                break;
+              }
+            }
+          } else {
             is_valid = 0;
           }
         }
-      }
-      if (is_valid) {
-        if (is_directory) {
-          str8_list_push_copy(scratch.arena, &directories, file_name);
-        } else {
-          str8_list_push_copy(scratch.arena, &files, file_name);
-        }
-      }
-      scratch_end(scratch2);
-    }
-    file_iter_end(iter);
 
-    s32 x = 0;
-    s32 y = font.glyph_h*2;
-
-    // NOTE: draw directories
-    for (String8_Node *n = directories.first; n != 0; n = n->next) {
-      // NOTE: draw normal text
-      String8 name = n->string;
-      r_text_color_mask(render_target, x, y, name, font, normal_from_argb(GRAY_LIGHT_COLOR), MASK_OUT_COLOR);
-
-      // NOTE: draw highlight
-      u8 *a_ptr = search_text.str;
-      u8 *a_opl = a_ptr + search_text.len;
-      u8 *b_ptr = name.str;
-      u8 *b_opl = b_ptr + name.len;
-      for (; a_ptr < a_opl; a_ptr += 1) {
-        u8 c = *a_ptr;
-        for (; b_ptr < b_opl;) {
-          b32 is_match = 0;
-          if (c == *b_ptr++) {
-            r_char_color_mask(render_target, x, y, c, font, normal_from_argb(GREEN_DARK_COLOR), MASK_OUT_COLOR);
-            is_match = 1;
-          }
-          x += font.glyph_w;
-          if (is_match) {
-            break;
+        if (is_valid) {
+          if (is_directory) {
+            str8_list_push_copy(scratch.arena, &directories, file_name);
+          } else {
+            str8_list_push_copy(scratch.arena, &files, file_name);
           }
         }
-      }
 
-      // NOTE: reset coordinates
-      x = 0;
-      y += font.glyph_h;
+        scratch_end(scratch2);
+      }
+      file_iter_end(iter);
     }
 
-    // NOTE: draw files
-    for (String8_Node *n = files.first; n != 0; n = n->next) {
-      // NOTE: draw normal text
-      String8 file_name = n->string;
-      u32 color = (str8_match(str8_postfix(file_name, 1), s("*"))) ? GREEN_LIGHT_COLOR : WHITE_COLOR;
-      r_text_color_mask(render_target, x, y, file_name, font, normal_from_argb(color), MASK_OUT_COLOR);
+    { // NOTE: draw search result
+      s32 x = 0;
+      s32 y = font.glyph_h*2;
 
-      // NOTE: draw highlight
-      u8 *a_ptr = search_text.str;
-      u8 *a_opl = a_ptr + search_text.len;
-      u8 *b_ptr = file_name.str;
-      u8 *b_opl = b_ptr + file_name.len;
-      for (; a_ptr < a_opl; a_ptr += 1) {
-        u8 c = *a_ptr;
-        for (; b_ptr < b_opl;) {
-          b32 is_match = 0;
-          if (c == *b_ptr++) {
-            r_char_color_mask(render_target, x, y, c, font, normal_from_argb(GREEN_DARK_COLOR), MASK_OUT_COLOR);
-            is_match = 1;
-          }
-          x += font.glyph_w;
-          if (is_match) {
-            break;
+      // NOTE: draw directories
+      for (String8_Node *n = directories.first; n != 0; n = n->next) {
+        // NOTE: draw normal text
+        String8 file_name = n->string;
+        r_text_color_mask(framebuffer, x, y, file_name, font, normal_from_argb(GRAY_LIGHT_COLOR), MASK_OUT_COLOR);
+
+        // NOTE: draw highlight
+        u8 *a_ptr = search_text.str;
+        u8 *a_opl = a_ptr + search_text.len;
+        u8 *b_ptr = file_name.str;
+        u8 *b_opl = b_ptr + file_name.len;
+        for (; a_ptr < a_opl; a_ptr += 1) {
+          u8 c = *a_ptr;
+          for (; b_ptr < b_opl;) {
+            b32 is_match = 0;
+            if (c == *b_ptr++) {
+              r_char_color_mask(framebuffer, x, y, c, font, normal_from_argb(GREEN_DARK_COLOR), MASK_OUT_COLOR);
+              is_match = 1;
+            }
+            x += font.glyph_w;
+            if (is_match) {
+              break;
+            }
           }
         }
+
+        // NOTE: reset coordinates to draw next line
+        x = 0;
+        y += font.glyph_h;
       }
 
-      // NOTE: reset coordinates
-      x = 0;
-      y += font.glyph_h;
+      // NOTE: draw files
+      for (String8_Node *n = files.first; n != 0; n = n->next) {
+        // NOTE: draw normal text
+        String8 file_name = n->string;
+        u32 color = (str8_match(str8_postfix(file_name, 1), s("*"))) ? GREEN_LIGHT_COLOR : WHITE_COLOR;
+        r_text_color_mask(framebuffer, x, y, file_name, font, normal_from_argb(color), MASK_OUT_COLOR);
+
+        // NOTE: draw highlight
+        u8 *a_ptr = search_text.str;
+        u8 *a_opl = a_ptr + search_text.len;
+        u8 *b_ptr = file_name.str;
+        u8 *b_opl = b_ptr + file_name.len;
+        for (; a_ptr < a_opl; a_ptr += 1) {
+          u8 c = *a_ptr;
+          for (; b_ptr < b_opl;) {
+            b32 is_match = 0;
+            if (c == *b_ptr++) {
+              r_char_color_mask(framebuffer, x, y, c, font, normal_from_argb(GREEN_DARK_COLOR), MASK_OUT_COLOR);
+              is_match = 1;
+            }
+            x += font.glyph_w;
+            if (is_match) {
+              break;
+            }
+          }
+        }
+
+        // NOTE: reset coordinates to draw next line
+        x = 0;
+        y += font.glyph_h;
+      }
     }
   }
 
-  time_info_draw(render_target, time_info, font);
-  r_window_blit(window, render_target);
+  time_info_draw(framebuffer, time_info, font);
+  r_window_blit(window, framebuffer);
 
   scratch_end(scratch);
   return(should_quit);
