@@ -9,7 +9,7 @@
 
 // TODO: Notes
 // [x] filter by text, string search
-// [ ] sort by best match
+// [x] sort by best match
 // [ ] autocomplete word
 
 //////////////
@@ -782,8 +782,24 @@ update(void) {
   }
 
   { // NOTE: search result
-    String8_List directories = {0};
-    String8_List files = {0};
+    typedef struct Search_Result Search_Result;
+    struct Search_Result {
+      String8 string;
+      u64 relevance;
+    };
+    typedef struct Search_Result_Node Search_Result_Node;
+    struct Search_Result_Node {
+      Search_Result_Node *next;
+      Search_Result v;
+    };
+    typedef struct Search_Result_List Search_Result_List;
+    struct Search_Result_List {
+      Search_Result_Node *first;
+      Search_Result_Node *last;
+    };
+    Search_Result_List directories = {0};
+    Search_Result_List files = {0};
+
     { // NOTE: string search and separate directories and files into
       // different lists so we can draw directories first on top of files
       File_Info info = {0};
@@ -806,11 +822,13 @@ update(void) {
         u8 *a_opl = a_ptr + search_text.len;
         u8 *b_ptr = file_name.str;
         u8 *b_opl = b_ptr + file_name.len;
+        u64 relevance = 0;
         b32 is_valid = 1;
         for (; a_ptr < a_opl; a_ptr += 1) {
           if (b_ptr < b_opl) {
             for (;;) {
               if (*a_ptr == *b_ptr++) {
+                relevance = b_ptr - file_name.str;
                 break;
               }
               if (b_ptr == b_opl) {
@@ -824,10 +842,13 @@ update(void) {
         }
 
         if (is_valid) {
+          Search_Result_Node *n = push_array(scratch.arena, Search_Result_Node, 1);
+          n->v.string = file_name;
+          n->v.relevance = relevance;
           if (is_directory) {
-            str8_list_push_copy(scratch.arena, &directories, file_name);
+            sll_queue_push(directories.first, directories.last, n);
           } else {
-            str8_list_push_copy(scratch.arena, &files, file_name);
+            sll_queue_push(files.first, files.last, n);
           }
         }
 
@@ -836,14 +857,36 @@ update(void) {
       file_iter_end(iter);
     }
 
+    { // NOTE: sort list by relevance
+      for_each_node(Search_Result_Node, a, directories.first) {
+        for_each_node(Search_Result_Node, b, directories.first) {
+          if (a->v.relevance < b->v.relevance) {
+            Search_Result t = a->v;
+            a->v = b->v;
+            b->v = t;
+          }
+        }
+      }
+
+      for_each_node(Search_Result_Node, a, files.first) {
+        for_each_node(Search_Result_Node, b, files.first) {
+          if (a->v.relevance < b->v.relevance) {
+            Search_Result t = a->v;
+            a->v = b->v;
+            b->v = t;
+          }
+        }
+      }
+    }
+
     { // NOTE: draw search result
       s32 x = 0;
       s32 y = font.glyph_h*2;
 
       // NOTE: draw directories
-      for (String8_Node *n = directories.first; n != 0; n = n->next) {
+      for (Search_Result_Node *n = directories.first; n != 0; n = n->next) {
         // NOTE: draw normal text
-        String8 file_name = n->string;
+        String8 file_name = n->v.string;
         r_text_color_mask(framebuffer, x, y, file_name, font, normal_from_argb(GRAY_LIGHT_COLOR), MASK_OUT_COLOR);
 
         // NOTE: draw highlight
@@ -872,9 +915,9 @@ update(void) {
       }
 
       // NOTE: draw files
-      for (String8_Node *n = files.first; n != 0; n = n->next) {
+      for (Search_Result_Node *n = files.first; n != 0; n = n->next) {
         // NOTE: draw normal text
-        String8 file_name = n->string;
+        String8 file_name = n->v.string;
         u32 color = (str8_match(str8_postfix(file_name, 1), s("*"))) ? GREEN_LIGHT_COLOR : WHITE_COLOR;
         r_text_color_mask(framebuffer, x, y, file_name, font, normal_from_argb(color), MASK_OUT_COLOR);
 
