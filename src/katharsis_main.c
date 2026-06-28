@@ -261,14 +261,16 @@ font_from_bmp_load(Arena *arena, String8 path, u32 glyph_w, u32 glyph_h, String8
 //////////////////////
 // NOTE: Color Helpers
 
-#define MASK_OUT_COLOR    0xffff00ff
-#define BLACK_COLOR       0xff000000
-#define WHITE_COLOR       0xffc1c1c1
-#define GRAY_LIGHT_COLOR  0xff808080
-#define GRAY_DARK_COLOR   0xff101010
-#define GREEN_LIGHT_COLOR 0xffa5aaa7
-#define GREEN_DARK_COLOR  0xff626b67
-#define RED_COLOR         0xffaa2020
+#define COLOR_MASK_OUT    0xffff00ff
+#define COLOR_BLACK       0xff000000
+#define COLOR_WHITE       0xffc1c1c1
+#define COLOR_GRAY_DARK   0xff101010
+#define COLOR_GREEN_LIGHT 0xffa5aaa7
+#define COLOR_GREEN_DARK  0xff626b67
+
+// TODO: not being used
+#define COLOR_GRAY_LIGHT  0xff808080
+#define COLOR_RED         0xffaa2020
 
 internal u32
 argb_pack(u8 r, u8 g, u8 b, u8 a) {
@@ -848,7 +850,9 @@ handle_text_input_events(WM_Event *event, Text_Input *input, b32 *should_quit) {
       }
 
       if (event->key == WM_KEY_LEFT) {
-        if (input->cursor > 0) {
+        String8 input_result = text_input_get_result(input);
+        String8 input_path = str8_chop_past_last_slash(input_result);
+        if (input->cursor > input_path.len) {
           input->cursor -= 1;
         }
       }
@@ -858,7 +862,7 @@ handle_text_input_events(WM_Event *event, Text_Input *input, b32 *should_quit) {
         }
       }
 
-      if (!event->is_repeat && event->key == WM_KEY_RETURN) {
+      if (!event->is_repeat && event->key == WM_KEY_TAB) {
         String8 input_result = text_input_get_result(input);
         String8 input_search = str8_skip_last_slash(input_result);
         if (input_search.len > 0 && (fs_state->directories.count > 0 || fs_state->files.count > 0)) {
@@ -914,15 +918,15 @@ draw_time_info(R_Texture2D target, Time_Info info, Fixed_Font font) {
   String8 fix = str8f(scratch.arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_us_per_frame), us_to_ms(info.last_us_per_frame));
   String8 raw = str8f(scratch.arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_raw_us_per_frame), us_to_ms(info.last_raw_us_per_frame));
 
-  Vector4 color = normal_from_argb(GREEN_LIGHT_COLOR);
+  Vector4 color = normal_from_argb(COLOR_GREEN_LIGHT);
 
   s32 x = target.w - (s32)fix.len*font.glyph_w;
   s32 y = target.h - 2*font.glyph_h;
-  r_text_color_mask(target, x, y, fix, font, color, MASK_OUT_COLOR);
+  r_text_color_mask(target, x, y, fix, font, color, COLOR_MASK_OUT);
 
   x = target.w - (s32)raw.len*font.glyph_w;
   y = target.h - font.glyph_h;
-  r_text_color_mask(target, x, y, raw, font, color, MASK_OUT_COLOR);
+  r_text_color_mask(target, x, y, raw, font, color, COLOR_MASK_OUT);
 
   scratch_end(scratch);
 }
@@ -957,32 +961,36 @@ update(void) {
   String8 input_path   = str8_chop_past_last_slash(input_result);
   String8 input_search = str8_skip_last_slash(input_result);
 
-  r_clear(framebuffer, BLACK_COLOR);
+  r_clear(framebuffer, COLOR_BLACK);
 
-  { // NOTE: draw text input cursor
-    s32 x = (s32)(font.glyph_w*input.cursor);
-    r_rect(framebuffer, x, 0, x+font.glyph_w, font.glyph_h, WHITE_COLOR);
+  s32 x = 0;
+  s32 y = 0;
+
+  // NOTE: input cursor
+  {
+    s32 x0 = x + (s32)(font.glyph_w*input.cursor);
+    s32 y0 = y;
+    s32 x1 = x0 + font.glyph_w;
+    s32 y1 = y0 + font.glyph_h;
+    r_rect(framebuffer, x0, y0, x1, y1, COLOR_GREEN_LIGHT);
   }
 
-  { // NOTE: draw input text
-    s32 x = 0, y = 0;
-    r_text_color_mask(framebuffer, x, y, input_path, font, normal_from_argb(WHITE_COLOR), MASK_OUT_COLOR);
-
+  // NOTE: input result
+  {
+    r_text_color_mask(framebuffer, x, y, input_path, font, normal_from_argb(COLOR_GRAY_LIGHT), COLOR_MASK_OUT);
     x += (s32)(font.glyph_w*input_path.len);
-    r_text_color_mask(framebuffer, x, y, input_search, font, normal_from_argb(GREEN_DARK_COLOR), MASK_OUT_COLOR);
-
-    x = 0, y += font.glyph_h;
-    r_text_color_mask(framebuffer, x, y, input_result, font, normal_from_argb(GRAY_LIGHT_COLOR), MASK_OUT_COLOR);
+    r_text_color_mask(framebuffer, x, y, input_search, font, normal_from_argb(COLOR_GREEN_DARK), COLOR_MASK_OUT);
+    x = 0;
+    y += font.glyph_h;
   }
 
-  { // NOTE: draw result lists
-    s32 x = 0, y = font.glyph_h*2;
-
+  // NOTE: file search lists
+  {
     // NOTE: directories
     for_each_node(File_Search_Node, n, fs_state->directories.first) {
       // NOTE: draw normal text
       String8 file_name = n->v.name;
-      r_text_color_mask(framebuffer, x, y, file_name, font, normal_from_argb(GRAY_LIGHT_COLOR), MASK_OUT_COLOR);
+      r_text_color_mask(framebuffer, x, y, file_name, font, normal_from_argb(COLOR_GRAY_LIGHT), COLOR_MASK_OUT);
 
       // NOTE: draw highlight
       u8 *a_ptr = input_search.str;
@@ -994,7 +1002,7 @@ update(void) {
         for (; b_ptr < b_opl;) {
           b32 is_match = 0;
           if (c == *b_ptr++) {
-            r_char_color_mask(framebuffer, x, y, c, font, normal_from_argb(GREEN_DARK_COLOR), MASK_OUT_COLOR);
+            r_char_color_mask(framebuffer, x, y, c, font, normal_from_argb(COLOR_GREEN_DARK), COLOR_MASK_OUT);
             is_match = 1;
           }
           x += font.glyph_w;
@@ -1013,8 +1021,8 @@ update(void) {
     for_each_node(File_Search_Node, n, fs_state->files.first) {
       // NOTE: draw normal text
       String8 file_name = n->v.name;
-      u32 color = (n->v.is_executable) ? GREEN_LIGHT_COLOR : WHITE_COLOR;
-      r_text_color_mask(framebuffer, x, y, file_name, font, normal_from_argb(color), MASK_OUT_COLOR);
+      u32 color = (n->v.is_executable) ? COLOR_GREEN_LIGHT : COLOR_WHITE;
+      r_text_color_mask(framebuffer, x, y, file_name, font, normal_from_argb(color), COLOR_MASK_OUT);
 
       // NOTE: draw highlight
       u8 *a_ptr = input_search.str;
@@ -1026,7 +1034,7 @@ update(void) {
         for (; b_ptr < b_opl;) {
           b32 is_match = 0;
           if (c == *b_ptr++) {
-            r_char_color_mask(framebuffer, x, y, c, font, normal_from_argb(GREEN_DARK_COLOR), MASK_OUT_COLOR);
+            r_char_color_mask(framebuffer, x, y, c, font, normal_from_argb(COLOR_GREEN_DARK), COLOR_MASK_OUT);
             is_match = 1;
           }
           x += font.glyph_w;
