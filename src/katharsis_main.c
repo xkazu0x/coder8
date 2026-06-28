@@ -10,50 +10,54 @@
 // TODO: Notes
 // [x] filter by text, string search
 // [x] sort by best match
-// [ ] autocomplete word
+// [x] autocomplete word
 
-//////////////
-// NOTE: Types
+///////////////////////
+// NOTE: String Helpers
+
+internal u8 *
+str8_find_last_slash(String8 string) {
+  u8 *result = 0;
+  if (string.len > 0) {
+    u8 *ptr = string.str + string.len - 1;
+    for (; ptr >= string.str; ptr -= 1) {
+      if (*ptr == '/' || *ptr == '\\') {
+        break;
+      }
+    }
+    if (ptr >= string.str) {
+      result = ptr;
+    }
+  }
+  return(result);
+}
+
+internal String8
+str8_chop_past_last_slash(String8 s) {
+  if (s.len > 0) {
+    u8 *ptr = s.str + s.len - 1;
+    for (; ptr >= s.str; ptr -= 1) {
+      if (*ptr == '/' || *ptr == '\\') {
+        break;
+      }
+    }
+    if (ptr >= s.str) {
+      s.len = (ptr + 1) - s.str;
+    } else {
+      s.len = 0;
+    }
+  }
+  return(s);
+}
+
+////////////////////
+// NOTE: Byte Parser
 
 typedef struct Byte_Parser Byte_Parser;
 struct Byte_Parser {
   String8 stream;
   u8 *ptr, *opl;
 };
-
-typedef struct Fixed_Font Fixed_Font;
-struct Fixed_Font {
-  String8 chars;
-  u32 atlas_pitch;
-  u32 glyph_w;
-  u32 glyph_h;
-  u32 **glyph_data_from_char_idx_table;
-};
-
-typedef struct R_Texture2D R_Texture2D;
-struct R_Texture2D {
-  s32 w;
-  s32 h;
-  s32 pitch;
-  u32 *data;
-};
-
-#define TEXT_INPUT_BUFFER_SIZE 32
-typedef struct Text_Input Text_Input;
-struct Text_Input {
-  u64 cursor;
-  u64 buffer_size;
-  u8 buffer[TEXT_INPUT_BUFFER_SIZE];
-};
-
-typedef struct Time_Info Time_Info;
-struct Time_Info {
-  u64 last_raw_us_per_frame;
-  u64 last_us_per_frame;
-};
-
-//////////////////////////////
-// NOTE: Byte Parser Functions
 
 internal Byte_Parser
 byte_parser_make(String8 stream) {
@@ -223,8 +227,17 @@ bmp_load(Arena *arena, String8 path, u32 *w, u32 *h) {
   return(result);
 }
 
-/////////////////////////////
-// NOTE: Fixed Font Functions
+///////////////////
+// NOTE: Fixed Font
+
+typedef struct Fixed_Font Fixed_Font;
+struct Fixed_Font {
+  String8 chars;
+  u32 atlas_pitch;
+  u32 glyph_w;
+  u32 glyph_h;
+  u32 **glyph_data_from_char_idx_table;
+};
 
 internal Fixed_Font
 font_from_bmp_load(Arena *arena, String8 path, u32 glyph_w, u32 glyph_h, String8 chars) {
@@ -245,20 +258,9 @@ font_from_bmp_load(Arena *arena, String8 path, u32 glyph_w, u32 glyph_h, String8
   return(font);
 }
 
-internal R_Texture2D
-font_get_glyph(Fixed_Font font, u8 c) {
-  R_Texture2D result = {0};
-  result.w = font.glyph_w;
-  result.h = font.glyph_h;
-  result.pitch = font.atlas_pitch;
-  result.data = font.glyph_data_from_char_idx_table[str8_find_first(font.chars, c)];
-  return(result);
-}
-
 //////////////////////
 // NOTE: Color Helpers
 
-// NOTE: defined colors
 #define MASK_OUT_COLOR    0xffff00ff
 #define BLACK_COLOR       0xff000000
 #define WHITE_COLOR       0xffc1c1c1
@@ -315,8 +317,26 @@ linear_color_blend(u32 c0, u32 c1) {
   return(result);
 }
 
-/////////////////////////
-// NOTE: Render Functions
+///////////////
+// NOTE: Render
+
+typedef struct R_Texture2D R_Texture2D;
+struct R_Texture2D {
+  s32 w;
+  s32 h;
+  s32 pitch;
+  u32 *data;
+};
+
+internal R_Texture2D
+r_tex2d_from_char_glyph(Fixed_Font font, u8 c) {
+  R_Texture2D result = {0};
+  result.w = font.glyph_w;
+  result.h = font.glyph_h;
+  result.pitch = font.atlas_pitch;
+  result.data = font.glyph_data_from_char_idx_table[str8_find_first(font.chars, c)];
+  return(result);
+}
 
 internal R_Texture2D
 r_tex2d_alloc(Arena *arena, u32 w, u32 h) {
@@ -467,19 +487,19 @@ r_texture_color_mask(R_Texture2D target, s32 x0, s32 y0, s32 x1, s32 y1, R_Textu
 
 internal void
 r_char(R_Texture2D target, s32 x, s32 y, u8 c, Fixed_Font font) {
-  R_Texture2D glyph = font_get_glyph(font, c);
+  R_Texture2D glyph = r_tex2d_from_char_glyph(font, c);
   r_texture(target, x, y, x+glyph.w, y+glyph.h, glyph);
 }
 
 internal void
 r_char_mask(R_Texture2D target, s32 x, s32 y, u8 c, Fixed_Font font, u32 mask) {
-  R_Texture2D glyph = font_get_glyph(font, c);
+  R_Texture2D glyph = r_tex2d_from_char_glyph(font, c);
   r_texture_mask(target, x, y, x+glyph.w, y+glyph.h, glyph, mask);
 }
 
 internal void
 r_char_color_mask(R_Texture2D target, s32 x, s32 y, u8 c, Fixed_Font font, Vector4 color, u32 mask) {
-  R_Texture2D glyph = font_get_glyph(font, c);
+  R_Texture2D glyph = r_tex2d_from_char_glyph(font, c);
   r_texture_color_mask(target, x, y, x+glyph.w, y+glyph.h, glyph, color, mask);
 }
 
@@ -580,94 +600,111 @@ r_window_blit(WM_Window handle, R_Texture2D texture) {
                 DIB_RGB_COLORS, SRCCOPY);
 }
 
-/////////////////////////////
-// NOTE: Text Input Functions
+///////////////////
+// NOTE: Text Input
 
-internal u8 *
-str8_find_last_slash(String8 string) {
-  u8 *result = 0;
-  if (string.len > 0) {
-    u8 *ptr = string.str + string.len - 1;
-    for (; ptr >= string.str; ptr -= 1) {
-      if (*ptr == '/' || *ptr == '\\') {
-        break;
-      }
-    }
-    if (ptr >= string.str) {
-      result = ptr;
-    }
+#define TEXT_INPUT_BUFFER_SIZE 32
+typedef struct Text_Input Text_Input;
+struct Text_Input {
+  u64 cursor;
+  u64 buffer_size;
+  u8 buffer[TEXT_INPUT_BUFFER_SIZE];
+};
+
+internal b32
+text_input_attach(Text_Input *input, String8 s) {
+  u64 free_space = TEXT_INPUT_BUFFER_SIZE - input->buffer_size;
+  b32 result = (free_space > 0);
+  if (result != 0) {
+    u64 write_size = min(free_space, s.len);
+    u8 *dst = input->buffer + input->buffer_size;
+    u8 *src = s.str;
+    memory_copy(dst, src, write_size);
+    input->buffer_size += write_size;
+    input->cursor += write_size;
   }
   return(result);
 }
 
+internal void
+text_input_chop(Text_Input *input, u64 amt) {
+  u64 chop_size = min(input->buffer_size, amt);
+  input->buffer_size -= chop_size;
+  input->cursor -= chop_size;
+}
+
 internal String8
-text_input_get_text(Text_Input *input) {
+text_input_get_result(Text_Input *input) {
   String8 result = str8_make(input->buffer, input->buffer_size);
   return(result);
 }
 
-internal String8
-text_input_get_path(Text_Input *input) {
-  String8 result = {0};
-  String8 path = text_input_get_text(input);
-  u8 *last_slash = str8_find_last_slash(path);
-  if (last_slash != 0) {
-    result = str8_range(path.str, (last_slash + 1));
-  }
-  return(result);
-}
+////////////////////
+// NOTE: File Search
 
-internal String8
-text_input_get_search(Text_Input *input) {
-  String8 search = text_input_get_text(input);
-  u8 *last_slash = str8_find_last_slash(search);
-  if (last_slash != 0) {
-    search = str8_range((last_slash + 1), (search.str + search.len));
-  }
-  return(search);
-}
-
-// NOTE: Search Result
-typedef struct Search_Result Search_Result;
-struct Search_Result {
-  String8 string;
+typedef struct File_Search File_Search;
+struct File_Search {
+  String8 name;
   u64 relevance;
   b32 is_directory;
   b32 is_executable;
 };
-typedef struct Search_Result_Node Search_Result_Node;
-struct Search_Result_Node {
-  Search_Result_Node *next;
-  Search_Result v;
+typedef struct File_Search_Node File_Search_Node;
+struct File_Search_Node {
+  File_Search_Node *next;
+  File_Search v;
 };
-typedef struct Search_Result_List Search_Result_List;
-struct Search_Result_List {
-  Search_Result_Node *first;
-  Search_Result_Node *last;
+typedef struct File_Search_List File_Search_List;
+struct File_Search_List {
+  File_Search_Node *first;
+  File_Search_Node *last;
+  u64 count;
 };
 
-global Arena              *search_arena = 0;
-global Search_Result_List  search_directories = {0};
-global Search_Result_List  search_files = {0};
+typedef struct File_Search_State File_Search_State;
+struct File_Search_State {
+  Arena *arena;
+  u64 arena_reset_pos;
+  File_Search_List files;
+  File_Search_List directories;
+};
+
+global File_Search_State *fs_state = 0;
+
+internal File_Search_Node *
+file_search_list_push_node(File_Search_List *list, File_Search_Node *node) {
+  sll_queue_push(list->first, list->last, node);
+  list->count += 1;
+  return(node);
+}
 
 internal void
-text_input_search_for_files_and_directories(Text_Input *input) {
+fs_init(void) {
+  Arena *arena = arena_alloc();
+  fs_state = push_array(arena, File_Search_State, 1);
+  fs_state->arena = arena;
+  fs_state->arena_reset_pos = arena_pos(fs_state->arena);
+}
+
+internal void
+fs_search_from_text_input(Text_Input *input) {
   // NOTE: string search and separate directories and files into
   // different lists so we can draw directories first on top of files
   Temp scratch = scratch_begin(0, 0);
 
   // NOTE: reset arena and lists
-  arena_clear(search_arena);
-  memory_zero_struct(&search_directories);
-  memory_zero_struct(&search_files);
+  arena_pop_to(fs_state->arena, fs_state->arena_reset_pos);
+  memory_zero_struct(&fs_state->files);
+  memory_zero_struct(&fs_state->directories);
 
-  // NOTE: get text input texts
-  String8 path   = text_input_get_path(input);
-  String8 search = text_input_get_search(input);
+  // NOTE: get text input result
+  String8 input_result = text_input_get_result(input);
+  String8 input_path   = str8_chop_past_last_slash(input_result);
+  String8 input_search = str8_skip_last_slash(input_result);
 
   // NOTE: iter directory and push items to lists
   File_Info info = {0};
-  File_Iter iter = file_iter_begin(scratch.arena, path);
+  File_Iter iter = file_iter_begin(scratch.arena, input_path);
   while (file_iter_next(scratch.arena, iter, &info)) {
     String8 file_name = info.name;
     b32 is_directory = (info.props.flags & FILE_PROPERTY_FLAG_IS_DIRECTORY);
@@ -681,8 +718,8 @@ text_input_search_for_files_and_directories(Text_Input *input) {
       }
     }
 
-    u8 *a_ptr = search.str;
-    u8 *a_opl = a_ptr + search.len;
+    u8 *a_ptr = input_search.str;
+    u8 *a_opl = a_ptr + input_search.len;
     u8 *b_ptr = file_name.str;
     u8 *b_opl = b_ptr + file_name.len;
     u64 relevance = 0;
@@ -705,34 +742,31 @@ text_input_search_for_files_and_directories(Text_Input *input) {
     }
 
     if (is_valid) {
-      Search_Result_Node *n = push_array(search_arena, Search_Result_Node, 1);
-      n->v.string = file_name;
+      File_Search_Node *n = push_array(fs_state->arena, File_Search_Node, 1);
+      n->v.name = file_name;
       n->v.relevance = relevance;
       n->v.is_directory = is_directory;
       n->v.is_executable = is_executable;
-      if (is_directory) {
-        sll_queue_push(search_directories.first, search_directories.last, n);
-      } else {
-        sll_queue_push(search_files.first, search_files.last, n);
-      }
+      File_Search_List *list = (is_directory) ? &fs_state->directories : &fs_state->files;
+      file_search_list_push_node(list, n);
     }
   }
   file_iter_end(iter);
 
   // NOTE: sort lists by search relevance
-  for_each_node(Search_Result_Node, a, search_directories.first) {
-    for_each_node(Search_Result_Node, b, search_directories.first) {
+  for_each_node(File_Search_Node, a, fs_state->directories.first) {
+    for_each_node(File_Search_Node, b, fs_state->directories.first) {
       if (a->v.relevance < b->v.relevance) {
-        Search_Result t = a->v;
+        File_Search t = a->v;
         a->v = b->v;
         b->v = t;
       }
     }
   }
-  for_each_node(Search_Result_Node, a, search_files.first) {
-    for_each_node(Search_Result_Node, b, search_files.first) {
+  for_each_node(File_Search_Node, a, fs_state->files.first) {
+    for_each_node(File_Search_Node, b, fs_state->files.first) {
       if (a->v.relevance < b->v.relevance) {
-        Search_Result t = a->v;
+        File_Search t = a->v;
         a->v = b->v;
         b->v = t;
       }
@@ -742,24 +776,35 @@ text_input_search_for_files_and_directories(Text_Input *input) {
   scratch_end(scratch);
 }
 
+//////////////////////
+// NOTE: Handle Events
+
 internal void
-text_input_insert_text(Text_Input *input, String8 text) {
-  if (input->buffer_size + text.len < TEXT_INPUT_BUFFER_SIZE) {
-    memory_copy(input->buffer, text.str, text.len);
-    input->buffer_size += text.len;
-    input->cursor += text.len;
-    text_input_search_for_files_and_directories(input);
+handle_window_events(WM_Event *event, WM_Window window, b32 *should_quit) {
+  switch (event->type) {
+    case WM_EVENT_TYPE_WINDOW_CLOSE: {
+      *should_quit = 1;
+    } break;
+    case WM_EVENT_TYPE_PRESS: {
+      if (!event->is_repeat) {
+        if (event->key == WM_KEY_F11) {
+          b32 is_fullscreen = wm_window_is_fullscreen(window);
+          wm_window_set_fullscreen(window, !is_fullscreen);
+        }
+      }
+    } break;
   }
 }
 
 internal void
 handle_text_input_events(WM_Event *event, Text_Input *input, b32 *should_quit) {
   b32 do_search = 0;
+
   switch (event->type) {
     case WM_EVENT_TYPE_PRESS: {
       if (event->key == WM_KEY_ESC) {
         if (input->buffer_size > 0) {
-          String8 input_text = text_input_get_text(input);
+          String8 input_text = text_input_get_result(input);
           u8 *last_slash = str8_find_last_slash(input_text);
           if (last_slash) {
             u8 *opl_slash = last_slash + 1;
@@ -789,6 +834,7 @@ handle_text_input_events(WM_Event *event, Text_Input *input, b32 *should_quit) {
           *should_quit = 1;
         }
       }
+
       if (event->key == WM_KEY_BACKSPACE) {
         if (input->cursor > 0 && input->buffer_size > 0) {
           u8 *src = input->buffer + input->cursor;
@@ -800,6 +846,7 @@ handle_text_input_events(WM_Event *event, Text_Input *input, b32 *should_quit) {
           do_search = 1;
         }
       }
+
       if (event->key == WM_KEY_LEFT) {
         if (input->cursor > 0) {
           input->cursor -= 1;
@@ -810,7 +857,27 @@ handle_text_input_events(WM_Event *event, Text_Input *input, b32 *should_quit) {
           input->cursor += 1;
         }
       }
+
+      if (!event->is_repeat && event->key == WM_KEY_RETURN) {
+        String8 input_result = text_input_get_result(input);
+        String8 input_search = str8_skip_last_slash(input_result);
+        if (input_search.len > 0 && (fs_state->directories.count > 0 || fs_state->files.count > 0)) {
+          File_Search file_search = {0};
+          if (fs_state->directories.count > 0) {
+            file_search = fs_state->directories.first->v;
+          } else {
+            if (fs_state->files.count > 0) {
+              file_search = fs_state->files.first->v;
+            }
+          }
+          text_input_chop(input, input_search.len);
+          if (text_input_attach(input, file_search.name)) {
+            do_search = 1;
+          }
+        }
+      }
     } break;
+
     case WM_EVENT_TYPE_TEXT_INPUT: {
       if (input->buffer_size < TEXT_INPUT_BUFFER_SIZE) {
         u8 *src = input->buffer + input->cursor;
@@ -825,29 +892,20 @@ handle_text_input_events(WM_Event *event, Text_Input *input, b32 *should_quit) {
       }
     } break;
   }
+
   if (do_search) {
-    text_input_search_for_files_and_directories(input);
+    fs_search_from_text_input(input);
   }
 }
 
-///////////////////////////////////////////////////////////////
+//////////////////
+// NOTE: Time Info
 
-internal void
-handle_window_events(WM_Event *event, WM_Window window, b32 *should_quit) {
-  switch (event->type) {
-    case WM_EVENT_TYPE_WINDOW_CLOSE: {
-      *should_quit = 1;
-    } break;
-    case WM_EVENT_TYPE_PRESS: {
-      if (!event->is_repeat) {
-        if (event->key == WM_KEY_F11) {
-          b32 is_fullscreen = wm_window_is_fullscreen(window);
-          wm_window_set_fullscreen(window, !is_fullscreen);
-        }
-      }
-    } break;
-  }
-}
+typedef struct Time_Info Time_Info;
+struct Time_Info {
+  u64 last_raw_us_per_frame;
+  u64 last_us_per_frame;
+};
 
 internal void
 draw_time_info(R_Texture2D target, Time_Info info, Fixed_Font font) {
@@ -873,6 +931,7 @@ draw_time_info(R_Texture2D target, Time_Info info, Fixed_Font font) {
 // NOTE: Globals
 
 #define WINDOW_SCALE 5
+
 global Arena       *arena;
 global Fixed_Font   font;
 global R_Texture2D  framebuffer;
@@ -894,9 +953,9 @@ update(void) {
     handle_text_input_events(event, &input, &should_quit);
   }
 
-  String8 text_input  = text_input_get_text(&input);
-  String8 text_path   = text_input_get_path(&input);
-  String8 text_search = text_input_get_search(&input);
+  String8 input_result = text_input_get_result(&input);
+  String8 input_path   = str8_chop_past_last_slash(input_result);
+  String8 input_search = str8_skip_last_slash(input_result);
 
   r_clear(framebuffer, BLACK_COLOR);
 
@@ -907,27 +966,27 @@ update(void) {
 
   { // NOTE: draw input text
     s32 x = 0, y = 0;
-    r_text_color_mask(framebuffer, x, y, text_path, font, normal_from_argb(WHITE_COLOR), MASK_OUT_COLOR);
+    r_text_color_mask(framebuffer, x, y, input_path, font, normal_from_argb(WHITE_COLOR), MASK_OUT_COLOR);
 
-    x += (s32)(font.glyph_w*text_path.len);
-    r_text_color_mask(framebuffer, x, y, text_search, font, normal_from_argb(GREEN_DARK_COLOR), MASK_OUT_COLOR);
+    x += (s32)(font.glyph_w*input_path.len);
+    r_text_color_mask(framebuffer, x, y, input_search, font, normal_from_argb(GREEN_DARK_COLOR), MASK_OUT_COLOR);
 
     x = 0, y += font.glyph_h;
-    r_text_color_mask(framebuffer, x, y, text_input, font, normal_from_argb(GRAY_LIGHT_COLOR), MASK_OUT_COLOR);
+    r_text_color_mask(framebuffer, x, y, input_result, font, normal_from_argb(GRAY_LIGHT_COLOR), MASK_OUT_COLOR);
   }
 
   { // NOTE: draw result lists
     s32 x = 0, y = font.glyph_h*2;
 
     // NOTE: directories
-    for (Search_Result_Node *n = search_directories.first; n != 0; n = n->next) {
+    for_each_node(File_Search_Node, n, fs_state->directories.first) {
       // NOTE: draw normal text
-      String8 file_name = n->v.string;
+      String8 file_name = n->v.name;
       r_text_color_mask(framebuffer, x, y, file_name, font, normal_from_argb(GRAY_LIGHT_COLOR), MASK_OUT_COLOR);
 
       // NOTE: draw highlight
-      u8 *a_ptr = text_search.str;
-      u8 *a_opl = a_ptr + text_search.len;
+      u8 *a_ptr = input_search.str;
+      u8 *a_opl = a_ptr + input_search.len;
       u8 *b_ptr = file_name.str;
       u8 *b_opl = b_ptr + file_name.len;
       for (; a_ptr < a_opl; a_ptr += 1) {
@@ -951,15 +1010,15 @@ update(void) {
     }
 
     // NOTE: files
-    for (Search_Result_Node *n = search_files.first; n != 0; n = n->next) {
+    for_each_node(File_Search_Node, n, fs_state->files.first) {
       // NOTE: draw normal text
-      String8 file_name = n->v.string;
+      String8 file_name = n->v.name;
       u32 color = (n->v.is_executable) ? GREEN_LIGHT_COLOR : WHITE_COLOR;
       r_text_color_mask(framebuffer, x, y, file_name, font, normal_from_argb(color), MASK_OUT_COLOR);
 
       // NOTE: draw highlight
-      u8 *a_ptr = text_search.str;
-      u8 *a_opl = a_ptr + text_search.len;
+      u8 *a_ptr = input_search.str;
+      u8 *a_opl = a_ptr + input_search.len;
       u8 *b_ptr = file_name.str;
       u8 *b_opl = b_ptr + file_name.len;
       for (; a_ptr < a_opl; a_ptr += 1) {
@@ -995,9 +1054,9 @@ entry_point(int argc, char **argv) {
   timeBeginPeriod(1);
 
   wm_init();
+  fs_init();
 
   arena = arena_alloc();
-  search_arena = arena_alloc();
 
   String8 data_path = path_absolute_dst_from_relative_dst_src(arena, s("../data"), get_process_info()->binary_path);
   assert(set_current_path(data_path));
@@ -1010,7 +1069,9 @@ entry_point(int argc, char **argv) {
     Temp scratch = scratch_begin(0, 0);
     String8_List path_list = str8_split_path(scratch.arena, get_process_info()->initial_path);
     String_Join join_param = {.sep = s("/"), .post = s("/")};
-    text_input_insert_text(&input, str8_list_join(scratch.arena, &path_list, &join_param));
+    String8 attach = str8_list_join(scratch.arena, &path_list, &join_param);
+    text_input_attach(&input, attach);
+    fs_search_from_text_input(&input);
     scratch_end(scratch);
   }
 

@@ -231,17 +231,33 @@ file_iter_next(Arena *arena, File_Iter handle, File_Info *info_out) {
     default:
     case 0: {
       if (!iter->should_stop && iter->handle != INVALID_HANDLE_VALUE) {
-        WCHAR *file_name = iter->find_data.cFileName;
-        u32 size_lo = iter->find_data.nFileSizeLow;
-        u32 size_hi = iter->find_data.nFileSizeHigh;
-        DWORD attributes = iter->find_data.dwFileAttributes;
-        info_out->name = str8_from_16(arena, str16_cstr((u16 *)file_name));
-        info_out->props.size = compose_64bit(size_hi, size_lo);
-        info_out->props.flags = w32_file_property_flags_from_dwFileAttributes(attributes);
-        result = 1;
-        if (!FindNextFileW(iter->handle, &iter->find_data)) {
-          iter->should_stop = 1;
-        }
+        do {
+          b32 file_is_usable = 1;
+
+          WCHAR *file_name = iter->find_data.cFileName;
+          if (file_name[0] == '.') {
+            if (file_name[1] == 0) {
+              file_is_usable = 0;
+            }
+            else if (file_name[1] == '.' && file_name[2] == 0) {
+              file_is_usable = 0;
+            }
+          }
+
+          if (file_is_usable) {
+            u32 size_lo = iter->find_data.nFileSizeLow;
+            u32 size_hi = iter->find_data.nFileSizeHigh;
+            DWORD attributes = iter->find_data.dwFileAttributes;
+            info_out->name = str8_from_16(arena, str16_cstr((u16 *)file_name));
+            info_out->props.size = compose_64bit(size_hi, size_lo);
+            info_out->props.flags = w32_file_property_flags_from_dwFileAttributes(attributes);
+            result = 1;
+            if (!FindNextFileW(iter->handle, &iter->find_data)) {
+              iter->should_stop = 1;
+            }
+            break;
+          }
+        } while(FindNextFileW(iter->handle, &iter->find_data));
       }
     } break;
     case 1: {
