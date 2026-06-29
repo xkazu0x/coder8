@@ -264,12 +264,13 @@ font_from_bmp_load(Arena *arena, String8 path, u32 glyph_w, u32 glyph_h, String8
 #define COLOR_MASK_OUT    0xffff00ff
 #define COLOR_BLACK       0xff000000
 #define COLOR_WHITE       0xffc1c1c1
-#define COLOR_GRAY_DARK   0xff101010
+#define COLOR_GRAY_LIGHT  0xff888888
+#define COLOR_GRAY        0xff333333
+#define COLOR_GRAY_DARK   0xff121212
 #define COLOR_GREEN_LIGHT 0xffa5aaa7
 #define COLOR_GREEN_DARK  0xff626b67
 
 // TODO: not being used
-#define COLOR_GRAY_LIGHT  0xff808080
 #define COLOR_RED         0xffaa2020
 
 internal u32
@@ -651,11 +652,13 @@ struct File_Search {
   b32 is_directory;
   b32 is_executable;
 };
+
 typedef struct File_Search_Node File_Search_Node;
 struct File_Search_Node {
   File_Search_Node *next;
   File_Search v;
 };
+
 typedef struct File_Search_List File_Search_List;
 struct File_Search_List {
   File_Search_Node *first;
@@ -663,12 +666,18 @@ struct File_Search_List {
   u64 count;
 };
 
+typedef struct File_Search_Array File_Search_Array;
+struct File_Search_Array {
+  File_Search *data;
+  u64 count;
+};
+
 typedef struct File_Search_State File_Search_State;
 struct File_Search_State {
   Arena *arena;
   u64 arena_reset_pos;
-  File_Search_List files;
-  File_Search_List directories;
+  File_Search_Array files;
+  u64 total_count;
 };
 
 global File_Search_State *fs_state = 0;
@@ -689,20 +698,37 @@ fs_init(void) {
 }
 
 internal void
+fs_sort_list_by_relevance(File_Search_List *list) {
+  for_each_node(File_Search_Node, a, list->first) {
+    for_each_node(File_Search_Node, b, list->first) {
+      if (a->v.relevance < b->v.relevance) {
+        File_Search t = a->v;
+        a->v = b->v;
+        b->v = t;
+      }
+    }
+  }
+}
+
+internal void
 fs_search_from_text_input(Text_Input *input) {
   // NOTE: string search and separate directories and files into
   // different lists so we can draw directories first on top of files
   Temp scratch = scratch_begin(0, 0);
 
-  // NOTE: reset arena and lists
-  arena_pop_to(fs_state->arena, fs_state->arena_reset_pos);
-  memory_zero_struct(&fs_state->files);
-  memory_zero_struct(&fs_state->directories);
-
   // NOTE: get text input result
   String8 input_result = text_input_get_result(input);
   String8 input_path   = str8_chop_past_last_slash(input_result);
   String8 input_search = str8_skip_last_slash(input_result);
+
+  // NOTE: reset arena and lists
+  arena_pop_to(fs_state->arena, fs_state->arena_reset_pos);
+  memory_zero_struct(&fs_state->files);
+  fs_state->total_count = 0;
+
+  // NOTE: construct file search lists
+  File_Search_List files = {0};
+  File_Search_List directories = {0};
 
   // NOTE: iter directory and push items to lists
   File_Info info = {0};
@@ -744,39 +770,62 @@ fs_search_from_text_input(Text_Input *input) {
     }
 
     if (is_valid) {
-      File_Search_Node *n = push_array(fs_state->arena, File_Search_Node, 1);
+      File_Search_Node *n = push_array(scratch.arena, File_Search_Node, 1);
       n->v.name = file_name;
       n->v.relevance = relevance;
       n->v.is_directory = is_directory;
       n->v.is_executable = is_executable;
-      File_Search_List *list = (is_directory) ? &fs_state->directories : &fs_state->files;
+      File_Search_List *list = (is_directory) ? &directories : &files;
       file_search_list_push_node(list, n);
     }
+
+    fs_state->total_count += 1;
   }
   file_iter_end(iter);
 
-  // NOTE: sort lists by search relevance
-  for_each_node(File_Search_Node, a, fs_state->directories.first) {
-    for_each_node(File_Search_Node, b, fs_state->directories.first) {
-      if (a->v.relevance < b->v.relevance) {
-        File_Search t = a->v;
-        a->v = b->v;
-        b->v = t;
-      }
+  fs_sort_list_by_relevance(&directories);
+  fs_sort_list_by_relevance(&files);
+
+  // NOTE: construct array
+  {
+    fs_state->files.count = files.count + directories.count;
+    fs_state->files.data = push_array(fs_state->arena, File_Search, fs_state->files.count);
+    u64 idx = 0;
+    for_each_node(File_Search_Node, n, directories.first) {
+      fs_state->files.data[idx] = n->v;
+      fs_state->files.data[idx].name = str8_copy(fs_state->arena, n->v.name);
+      idx += 1;
     }
-  }
-  for_each_node(File_Search_Node, a, fs_state->files.first) {
-    for_each_node(File_Search_Node, b, fs_state->files.first) {
-      if (a->v.relevance < b->v.relevance) {
-        File_Search t = a->v;
-        a->v = b->v;
-        b->v = t;
-      }
+    for_each_node(File_Search_Node, n, files.first) {
+      fs_state->files.data[idx] = n->v;
+      fs_state->files.data[idx].name = str8_copy(fs_state->arena, n->v.name);
+      idx += 1;
     }
   }
 
   scratch_end(scratch);
 }
+
+internal File_Search_Array
+fs_get_files(void) {
+  return(fs_state->files);
+}
+
+//////////////////
+// NOTE: UI Button
+
+typedef struct UI_Button UI_Button;
+struct UI_Button {
+  String8 label;
+  s32 x0, y0;
+  s32 x1, y1;
+  u32 fg_color;
+  u32 bg0_color;
+  u32 bg1_color;
+  b32 is_active;
+};
+
+global u64 curr_button_idx = 0;
 
 //////////////////////
 // NOTE: Handle Events
@@ -832,8 +881,6 @@ handle_text_input_events(WM_Event *event, Text_Input *input, b32 *should_quit) {
             input->cursor = 0;
           }
           do_search = 1;
-        } else {
-          *should_quit = 1;
         }
       }
 
@@ -862,20 +909,26 @@ handle_text_input_events(WM_Event *event, Text_Input *input, b32 *should_quit) {
         }
       }
 
-      if (!event->is_repeat && event->key == WM_KEY_TAB) {
-        String8 input_result = text_input_get_result(input);
-        String8 input_search = str8_skip_last_slash(input_result);
-        if (input_search.len > 0 && (fs_state->directories.count > 0 || fs_state->files.count > 0)) {
-          File_Search file_search = {0};
-          if (fs_state->directories.count > 0) {
-            file_search = fs_state->directories.first->v;
-          } else {
-            if (fs_state->files.count > 0) {
-              file_search = fs_state->files.first->v;
-            }
+      if (event->modifiers & WM_MODIFIERS_CTRL) {
+        if (event->key == WM_KEY_N) {
+          if (curr_button_idx < fs_state->files.count - 1) {
+            curr_button_idx += 1;
           }
+        }
+        if (event->key == WM_KEY_P) {
+          if (curr_button_idx > 0) {
+            curr_button_idx -= 1;
+          }
+        }
+      }
+
+      if (!event->is_repeat && event->key == WM_KEY_TAB) {
+        if (fs_state->files.count > 0) {
+          String8 file_name = fs_state->files.data[curr_button_idx].name;
+          String8 input_result = text_input_get_result(input);
+          String8 input_search = str8_skip_last_slash(input_result);
           text_input_chop(input, input_search.len);
-          if (text_input_attach(input, file_search.name)) {
+          if (text_input_attach(input, file_name)) {
             do_search = 1;
           }
         }
@@ -898,6 +951,7 @@ handle_text_input_events(WM_Event *event, Text_Input *input, b32 *should_quit) {
   }
 
   if (do_search) {
+    curr_button_idx = 0;
     fs_search_from_text_input(input);
   }
 }
@@ -961,48 +1015,97 @@ update(void) {
   String8 input_path   = str8_chop_past_last_slash(input_result);
   String8 input_search = str8_skip_last_slash(input_result);
 
+  // NOTE: construct ui buttons
+  File_Search_Array files = fs_get_files();
+
+  u64 button_count = files.count;
+  UI_Button *buttons = push_array(scratch.arena, UI_Button, button_count);
+  {
+    s32 x0 = 0;
+    s32 y0 = font.glyph_h*2;
+    s32 x1 = framebuffer.w;
+    s32 y1 = y0 + font.glyph_h;
+    for (u64 i = 0; i < button_count; i += 1) {
+      File_Search *f = files.data + i;
+      UI_Button *b = buttons + i;
+      b->label = f->name;
+      b->x0 = x0;
+      b->y0 = y0;
+      b->x1 = x1;
+      b->y1 = y1;
+      b->fg_color = COLOR_WHITE;
+      if (f->is_directory)  b->fg_color = COLOR_GRAY_LIGHT;
+      if (f->is_executable) b->fg_color = COLOR_GREEN_LIGHT;
+      b->bg0_color = COLOR_BLACK;
+      b->bg1_color = COLOR_GRAY_DARK;
+      b->is_active = (i == curr_button_idx);
+      y0 += font.glyph_h;
+      y1 = y0 + font.glyph_h;
+    }
+  }
+
+  //
+  // NOTE: DRAW
+  //
+
   r_clear(framebuffer, COLOR_BLACK);
 
-  s32 x = 0;
-  s32 y = 0;
-
-  // NOTE: input cursor
+  // NOTE: draw input cursor
   {
-    s32 x0 = x + (s32)(font.glyph_w*input.cursor);
-    s32 y0 = y;
+    s32 x0 = (s32)(font.glyph_w*input.cursor);
+    s32 y0 = 0;
     s32 x1 = x0 + font.glyph_w;
     s32 y1 = y0 + font.glyph_h;
     r_rect(framebuffer, x0, y0, x1, y1, COLOR_GREEN_LIGHT);
   }
 
-  // NOTE: input result
+  // NOTE: draw input result
   {
+    s32 x = 0;
+    s32 y = 0;
     r_text_color_mask(framebuffer, x, y, input_path, font, normal_from_argb(COLOR_GRAY_LIGHT), COLOR_MASK_OUT);
     x += (s32)(font.glyph_w*input_path.len);
     r_text_color_mask(framebuffer, x, y, input_search, font, normal_from_argb(COLOR_GREEN_DARK), COLOR_MASK_OUT);
-    x = 0;
-    y += font.glyph_h;
   }
 
-  // NOTE: file search lists
+  // NOTE: draw result count
   {
-    // NOTE: directories
-    for_each_node(File_Search_Node, n, fs_state->directories.first) {
-      // NOTE: draw normal text
-      String8 file_name = n->v.name;
-      r_text_color_mask(framebuffer, x, y, file_name, font, normal_from_argb(COLOR_GRAY_LIGHT), COLOR_MASK_OUT);
+    s32 x = 0;
+    s32 y = font.glyph_h;
+    String8 label_text = s("results: ");
+    String8 count_text = str8f(scratch.arena, "%llu/%llu", files.count, fs_state->total_count);
+    String8 index_text = str8f(scratch.arena, " %d", curr_button_idx);
+    r_text_color_mask(framebuffer, x, y, label_text, font, normal_from_argb(COLOR_GRAY), COLOR_MASK_OUT);
+    x += (s32)(label_text.len*font.glyph_w);
+    r_text_color_mask(framebuffer, x, y, count_text, font, normal_from_argb(COLOR_GRAY), COLOR_MASK_OUT);
+    x += (s32)(count_text.len*font.glyph_w);
+    r_text_color_mask(framebuffer, x, y, index_text, font, normal_from_argb(COLOR_GRAY), COLOR_MASK_OUT);
+  }
 
-      // NOTE: draw highlight
+  // NOTE: draw buttons
+  for (u64 i = 0; i < button_count; i += 1) {
+    UI_Button *b = buttons + i;
+
+    // NOTE: draw bg/fg
+    u32 bg_color = (b->is_active) ? b->bg1_color : b->bg0_color;
+    r_rect(framebuffer, b->x0, b->y0, b->x1, b->y1, bg_color);
+    r_text_color_mask(framebuffer, b->x0, b->y0, b->label, font, normal_from_argb(b->fg_color), COLOR_MASK_OUT);
+
+    // NOTE: draw fg highlight
+    {
+      s32 x = b->x0;
+      s32 y = b->y0;
       u8 *a_ptr = input_search.str;
       u8 *a_opl = a_ptr + input_search.len;
-      u8 *b_ptr = file_name.str;
-      u8 *b_opl = b_ptr + file_name.len;
+      u8 *b_ptr = b->label.str;
+      u8 *b_opl = b_ptr + b->label.len;
+      Vector4 color = normal_from_argb(COLOR_GREEN_DARK);
       for (; a_ptr < a_opl; a_ptr += 1) {
         u8 c = *a_ptr;
         for (; b_ptr < b_opl;) {
           b32 is_match = 0;
           if (c == *b_ptr++) {
-            r_char_color_mask(framebuffer, x, y, c, font, normal_from_argb(COLOR_GREEN_DARK), COLOR_MASK_OUT);
+            r_char_color_mask(framebuffer, x, y, c, font, color, COLOR_MASK_OUT);
             is_match = 1;
           }
           x += font.glyph_w;
@@ -1011,42 +1114,6 @@ update(void) {
           }
         }
       }
-
-      // NOTE: reset coordinates to draw next line
-      x = 0;
-      y += font.glyph_h;
-    }
-
-    // NOTE: files
-    for_each_node(File_Search_Node, n, fs_state->files.first) {
-      // NOTE: draw normal text
-      String8 file_name = n->v.name;
-      u32 color = (n->v.is_executable) ? COLOR_GREEN_LIGHT : COLOR_WHITE;
-      r_text_color_mask(framebuffer, x, y, file_name, font, normal_from_argb(color), COLOR_MASK_OUT);
-
-      // NOTE: draw highlight
-      u8 *a_ptr = input_search.str;
-      u8 *a_opl = a_ptr + input_search.len;
-      u8 *b_ptr = file_name.str;
-      u8 *b_opl = b_ptr + file_name.len;
-      for (; a_ptr < a_opl; a_ptr += 1) {
-        u8 c = *a_ptr;
-        for (; b_ptr < b_opl;) {
-          b32 is_match = 0;
-          if (c == *b_ptr++) {
-            r_char_color_mask(framebuffer, x, y, c, font, normal_from_argb(COLOR_GREEN_DARK), COLOR_MASK_OUT);
-            is_match = 1;
-          }
-          x += font.glyph_w;
-          if (is_match) {
-            break;
-          }
-        }
-      }
-
-      // NOTE: reset coordinates to draw next line
-      x = 0;
-      y += font.glyph_h;
     }
   }
 
