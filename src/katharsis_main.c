@@ -7,11 +7,6 @@
 #include <timeapi.h> // NOTE: timeBeginPeriod()
 #pragma comment(lib, "winmm.lib")
 
-// TODO: Notes
-// [x] filter by text, string search
-// [x] sort by best match
-// [x] autocomplete word
-
 ///////////////////////
 // NOTE: String Helpers
 
@@ -683,7 +678,7 @@ struct File_Search_State {
 global File_Search_State *fs_state = 0;
 
 internal File_Search_Node *
-file_search_list_push_node(File_Search_List *list, File_Search_Node *node) {
+fs_list_push_node(File_Search_List *list, File_Search_Node *node) {
   sll_queue_push(list->first, list->last, node);
   list->count += 1;
   return(node);
@@ -776,7 +771,7 @@ fs_search_from_text_input(Text_Input *input) {
       n->v.is_directory = is_directory;
       n->v.is_executable = is_executable;
       File_Search_List *list = (is_directory) ? &directories : &files;
-      file_search_list_push_node(list, n);
+      fs_list_push_node(list, n);
     }
 
     fs_state->total_count += 1;
@@ -826,6 +821,8 @@ struct UI_Button {
 };
 
 global u64 curr_button_idx = 0;
+global u64 button_min = 0;
+global u64 button_max = 19;
 
 //////////////////////
 // NOTE: Handle Events
@@ -913,11 +910,19 @@ handle_text_input_events(WM_Event *event, Text_Input *input, b32 *should_quit) {
         if (event->key == WM_KEY_N) {
           if (curr_button_idx < fs_state->files.count - 1) {
             curr_button_idx += 1;
+            if (curr_button_idx == button_max) {
+              button_min += 1;
+              button_max += 1;
+            }
           }
         }
         if (event->key == WM_KEY_P) {
           if (curr_button_idx > 0) {
             curr_button_idx -= 1;
+            if (curr_button_idx < button_min) {
+              button_min -= 1;
+              button_max -= 1;
+            }
           }
         }
       }
@@ -952,6 +957,8 @@ handle_text_input_events(WM_Event *event, Text_Input *input, b32 *should_quit) {
 
   if (do_search) {
     curr_button_idx = 0;
+    button_min = 0;
+    button_max = 19;
     fs_search_from_text_input(input);
   }
 }
@@ -989,6 +996,7 @@ draw_time_info(R_Texture2D target, Time_Info info, Fixed_Font font) {
 // NOTE: Globals
 
 #define WINDOW_SCALE 5
+#define MAX_NUM_CHAR 32
 
 global Arena       *arena;
 global Fixed_Font   font;
@@ -1005,11 +1013,19 @@ update(void) {
   b32 should_quit = 0;
   Temp scratch = scratch_begin(0, 0);
 
+  ///////////////////
+  // NOTE: Events
+  //
+
   WM_Event_List events = wm_get_events(scratch.arena, 0);
   for (WM_Event *event = events.first; event != 0; event = event->next) {
     handle_window_events(event, window, &should_quit);
     handle_text_input_events(event, &input, &should_quit);
   }
+
+  ///////////////////
+  // NOTE: Update
+  //
 
   String8 input_result = text_input_get_result(&input);
   String8 input_path   = str8_chop_past_last_slash(input_result);
@@ -1017,8 +1033,7 @@ update(void) {
 
   // NOTE: construct ui buttons
   File_Search_Array files = fs_get_files();
-
-  u64 button_count = files.count;
+  u64 button_count = min((button_max - button_min), files.count);
   UI_Button *buttons = push_array(scratch.arena, UI_Button, button_count);
   {
     s32 x0 = 0;
@@ -1026,9 +1041,10 @@ update(void) {
     s32 x1 = framebuffer.w;
     s32 y1 = y0 + font.glyph_h;
     for (u64 i = 0; i < button_count; i += 1) {
-      File_Search *f = files.data + i;
+      u64 file_idx = button_min + i;
+      File_Search *f = files.data + file_idx;
       UI_Button *b = buttons + i;
-      b->label = f->name;
+      b->label = str8_prefix(f->name, MAX_NUM_CHAR);
       b->x0 = x0;
       b->y0 = y0;
       b->x1 = x1;
@@ -1038,14 +1054,14 @@ update(void) {
       if (f->is_executable) b->fg_color = COLOR_GREEN_LIGHT;
       b->bg0_color = COLOR_BLACK;
       b->bg1_color = COLOR_GRAY_DARK;
-      b->is_active = (i == curr_button_idx);
+      b->is_active = (curr_button_idx == file_idx);
       y0 += font.glyph_h;
       y1 = y0 + font.glyph_h;
     }
   }
 
-  //
-  // NOTE: DRAW
+  /////////////////
+  // NOTE: Draw
   //
 
   r_clear(framebuffer, COLOR_BLACK);
@@ -1098,7 +1114,7 @@ update(void) {
       u8 *a_ptr = input_search.str;
       u8 *a_opl = a_ptr + input_search.len;
       u8 *b_ptr = b->label.str;
-      u8 *b_opl = b_ptr + b->label.len;
+      u8 *b_opl = b_ptr + min(32, b->label.len);
       Vector4 color = normal_from_argb(COLOR_GREEN_DARK);
       for (; a_ptr < a_opl; a_ptr += 1) {
         u8 c = *a_ptr;
