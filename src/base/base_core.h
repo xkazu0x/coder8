@@ -79,8 +79,8 @@
 ///////////////////////////////////
 // NOTE: Foor-Loop Construct Macros
 
-#define for_each_index(it, count)   for (uxx it = 0; it < (count); it += 1)
-#define for_each_element(it, array) for (uxx it = 0; it < array_count(array); it += 1)
+#define for_each_index(it, count)   for (u64 it = 0; it < (count); it += 1)
+#define for_each_element(it, array) for (u64 it = 0; it < array_count(array); it += 1)
 #define for_each_node(T, it, first) for (T *it = first; it != 0; it = it->next)
 
 ////////////////////////////////

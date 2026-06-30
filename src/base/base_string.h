@@ -182,6 +182,7 @@ internal String8 str8_chop_last_slash(String8 s);
 internal String8 str8_skip_last_slash(String8 s);
 internal String8 str8_chop_last_dot(String8 s);
 internal String8 str8_skip_last_dot(String8 s);
+internal String8 str8_chop_past_last_slash(String8 s);
 
 internal Path_Style   path_style_from_str8(String8 s);
 internal String8_List str8_split_path(Arena *arena, String8 path);

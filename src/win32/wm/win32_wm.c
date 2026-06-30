@@ -91,7 +91,7 @@ w32_wm_window_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
       case WM_PAINT: {
         PAINTSTRUCT ps = {0};
         BeginPaint(hwnd, &ps);
-        update();
+        frame();
         EndPaint(hwnd, &ps);
       } break;
 

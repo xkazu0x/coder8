@@ -507,6 +507,24 @@ str8_skip_last_dot(String8 s) {
   return(result);
 }
 
+internal String8
+str8_chop_past_last_slash(String8 s) {
+  if (s.len > 0) {
+    u8 *ptr = s.str + s.len - 1;
+    for (; ptr >= s.str; ptr -= 1) {
+      if (*ptr == '/' || *ptr == '\\') {
+        break;
+      }
+    }
+    if (ptr >= s.str) {
+      s.len = (ptr + 1) - s.str;
+    } else {
+      s.len = 0;
+    }
+  }
+  return(s);
+}
+
 internal Path_Style
 path_style_from_str8(String8 s) {
   Path_Style result = PATH_STYLE_RELATIVE;
