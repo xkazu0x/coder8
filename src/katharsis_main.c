@@ -18,12 +18,11 @@
 
 #define COLOR_BLACK       0xff000000
 #define COLOR_WHITE       0xffc1c1c1
-#define COLOR_GRAY_LIGHT  0xff888888
 #define COLOR_GRAY        0xff333333
 #define COLOR_GRAY_DARK   0xff121212
-#define COLOR_GREEN_LIGHT 0xffa5aaa7
+#define COLOR_GRAY_LIGHT  0xff888888
 #define COLOR_GREEN_DARK  0xff626b67
-#define COLOR_MASK_OUT    0xffff00ff
+#define COLOR_GREEN_LIGHT 0xffa5aaa7
 
 //////////////////
 // NOTE: Time Info
@@ -546,9 +545,9 @@ frame(void) {
   {
     s32 x = 0;
     s32 y = 0;
-    r_text_color_mask(framebuffer, x, y, input_path, font, normal_from_argb(COLOR_GRAY_LIGHT), COLOR_MASK_OUT);
+    r_text(framebuffer, font, input_path, x, y, normal_from_argb(COLOR_GRAY_LIGHT));
     x += (s32)(font.glyph_w*input_path.len);
-    r_text_color_mask(framebuffer, x, y, input_search, font, normal_from_argb(COLOR_GREEN_DARK), COLOR_MASK_OUT);
+    r_text(framebuffer, font, input_search, x, y, normal_from_argb(COLOR_GREEN_DARK));
   }
 
   // NOTE: draw result count
@@ -559,11 +558,11 @@ frame(void) {
     String8 count_text = str8f(scratch.arena, "%llu/%llu", files.count, fs_state->total_file_count);
     String8 index_text = str8f(scratch.arena, " %d", state->button_idx);
     Vector4 color = normal_from_argb(COLOR_GRAY);
-    r_text_color_mask(framebuffer, x, y, label_text, font, color, COLOR_MASK_OUT);
+    r_text(framebuffer, font, label_text, x, y, color);
     x += (s32)(label_text.len*font.glyph_w);
-    r_text_color_mask(framebuffer, x, y, count_text, font, color, COLOR_MASK_OUT);
+    r_text(framebuffer, font, count_text, x, y, color);
     x += (s32)(count_text.len*font.glyph_w);
-    r_text_color_mask(framebuffer, x, y, index_text, font, color, COLOR_MASK_OUT);
+    r_text(framebuffer, font, index_text, x, y, color);
   }
 
   // NOTE: draw buttons
@@ -572,7 +571,7 @@ frame(void) {
 
     // NOTE: draw bg/fg
     r_rect(framebuffer, b->x0, b->y0, b->x1, b->y1, (b->is_active) ? b->bg1_color : b->bg0_color);
-    r_text_color_mask(framebuffer, b->x0, b->y0, b->label, font, normal_from_argb(b->fg0_color), COLOR_MASK_OUT);
+    r_text(framebuffer, font, b->label, b->x0, b->y0, normal_from_argb(b->fg0_color));
 
     // NOTE: draw fg highlight
     s32 x = b->x0;
@@ -581,13 +580,13 @@ frame(void) {
     u8 *a_ptr = input_search.str;
     u8 *a_opl = a_ptr + input_search.len;
     u8 *b_ptr = b->label.str;
-    u8 *b_opl = b_ptr + min(32, b->label.len);
+    u8 *b_opl = b_ptr + b->label.len;
     for (; a_ptr < a_opl; a_ptr += 1) {
       u8 c = *a_ptr;
       for (; b_ptr < b_opl;) {
         b32 is_match = 0;
         if (c == *b_ptr++) {
-          r_char_color_mask(framebuffer, x, y, c, font, color, COLOR_MASK_OUT);
+          r_char(framebuffer, font, c, x, y, color);
           is_match = 1;
         }
         x += font.glyph_w;
@@ -603,16 +602,16 @@ frame(void) {
     Time_Info info = state->time_info;
     Vector4 color = normal_from_argb(COLOR_GREEN_LIGHT);
 
-    String8 fix = str8f(scratch.arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_us_per_frame), us_to_ms(info.last_us_per_frame));
-    String8 raw = str8f(scratch.arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_raw_us_per_frame), us_to_ms(info.last_raw_us_per_frame));
+    String8 text0 = str8f(scratch.arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_us_per_frame), us_to_ms(info.last_us_per_frame));
+    String8 text1 = str8f(scratch.arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_raw_us_per_frame), us_to_ms(info.last_raw_us_per_frame));
 
-    s32 x = framebuffer.w - (s32)fix.len*font.glyph_w;
+    s32 x = framebuffer.w - (s32)text0.len*font.glyph_w;
     s32 y = framebuffer.h - 2*font.glyph_h;
-    r_text_color_mask(framebuffer, x, y, fix, font, color, COLOR_MASK_OUT);
+    r_text(framebuffer, font, text0, x, y, color);
 
-    x = framebuffer.w - (s32)raw.len*font.glyph_w;
+    x = framebuffer.w - (s32)text1.len*font.glyph_w;
     y = framebuffer.h - font.glyph_h;
-    r_text_color_mask(framebuffer, x, y, raw, font, color, COLOR_MASK_OUT);
+    r_text(framebuffer, font, text1, x, y, color);
   }
 
   // NOTE: present
@@ -629,6 +628,13 @@ entry_point(int argc, char **argv) {
   wm_init();
   fs_init();
   pg_init();
+  r_init();
+
+  r_setup(&(R_Setup_Desc){
+    .flags = R_FLAG_MASK_COLOR,
+    .method = R_METHOD_COPY,
+    .color_mask = 0xffff00ff,
+  });
 
   f32 target_hz = wm_get_system_info()->default_refresh_rate;
   u64 target_us_per_frame = (u64)(million(1.0f)/target_hz);

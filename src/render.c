@@ -75,6 +75,28 @@ r_texture_alloc(Arena *arena, u32 w, u32 h) {
   return(result);
 }
 
+//////////////////////////////
+// NOTE: Main State Init/Setup
+
+internal void
+r_init(void) {
+  Arena *arena = arena_alloc();
+  r_state = push_array(arena, R_State, 1);
+  r_state->arena = arena;
+
+  // NOTE: default values
+  r_state->method = R_METHOD_COPY;
+  r_state->mask_color = 0;
+  r_state->color_mask = 0;
+}
+
+internal void
+r_setup(R_Setup_Desc *desc) {
+  r_state->method = desc->method;
+  r_state->mask_color = (desc->flags & R_FLAG_MASK_COLOR);
+  r_state->color_mask = desc->color_mask;
+}
+
 ///////////////////
 // NOTE: Draw Calls
 
@@ -113,39 +135,7 @@ r_rect(R_Texture render, s32 x0, s32 y0, s32 x1, s32 y1, u32 color) {
 }
 
 internal void
-r_texture(R_Texture render, s32 x0, s32 y0, s32 x1, s32 y1, R_Texture texture) {
-  if (x0 > x1) swap_t(s32, x0, x1);
-  if (y0 > y1) swap_t(s32, y0, y1);
-  s32 min_x = x0;
-  s32 min_y = y0;
-  s32 max_x = x1;
-  s32 max_y = y1;
-  f32 dx = (f32)(max_x - min_x);
-  f32 dy = (f32)(max_y - min_y);
-  if (min_x < 0) min_x = 0;
-  if (min_y < 0) min_y = 0;
-  if (max_x > render.w) max_x = render.w;
-  if (max_y > render.h) max_y = render.h;
-  u32 *src_row = render.data;
-  u32 *dst_row = render.data + min_y*render.pitch + min_x;
-  for (s32 y = min_y; y < max_y; y += 1) {
-    f32 ny = (y - min_y)/dy;
-    s32 yy = (s32)(ny*texture.h);
-    u32 *src_pixel = src_row + yy*texture.pitch;
-    u32 *dst_pixel = dst_row;
-    for (s32 x = min_x; x < max_x; x += 1) {
-      f32 nx = (x - min_x)/dx;
-      s32 xx = (s32)(nx*texture.w);
-      u32 src_color = *(src_pixel + xx);
-      u32 dst_color = *dst_pixel;
-      *dst_pixel++ = linear_color_blend(dst_color, src_color);
-    }
-    dst_row += render.pitch;
-  }
-}
-
-internal void
-r_texture_mask(R_Texture render, s32 x0, s32 y0, s32 x1, s32 y1, R_Texture texture, u32 mask) {
+r_texture(R_Texture render, R_Texture texture, s32 x0, s32 y0, s32 x1, s32 y1, Vector4 color) {
   if (x0 > x1) swap_t(s32, x0, x1);
   if (y0 > y1) swap_t(s32, y0, y1);
   s32 min_x = x0;
@@ -169,9 +159,39 @@ r_texture_mask(R_Texture render, s32 x0, s32 y0, s32 x1, s32 y1, R_Texture textu
       f32 nx = (x - min_x)/dx;
       s32 xx = (s32)(nx*texture.w);
       u32 src_color = *(src_pixel + xx);
-      if (src_color != mask) {
-        *dst_pixel = src_color;
+      b32 draw_pixel = 1;
+      if (r_state->mask_color) {
+        if (src_color == r_state->color_mask) {
+          draw_pixel = 0;
+        }
       }
+      if (draw_pixel) {
+        // NOTE: color multiply
+        u8 r, g, b, a;
+        argb_unpack(src_color, &r, &g, &b, &a);
+        r = (u8)(r*color.r);
+        g = (u8)(g*color.g);
+        b = (u8)(b*color.b);
+        a = (u8)(a*color.a);
+
+        // NOTE: render method
+        switch (r_state->method) {
+          case R_METHOD_COPY: {
+            *dst_pixel = argb_pack(r, g, b, a);
+          } break;
+          case R_METHOD_BLEND: {
+            u8 rr, gg, bb, aa;
+            argb_unpack(*dst_pixel, &rr, &gg, &bb, &aa);
+            f32 t = a/255.0f;
+            r = (u8)(rr + t*(r - rr));
+            b = (u8)(bb + t*(b - bb));
+            g = (u8)(gg + t*(g - gg));
+            a = aa;
+            *dst_pixel = argb_pack(r, g, b, a);
+          } break;
+        }
+      }
+
       dst_pixel += 1;
     }
     dst_row += render.pitch;
@@ -179,97 +199,16 @@ r_texture_mask(R_Texture render, s32 x0, s32 y0, s32 x1, s32 y1, R_Texture textu
 }
 
 internal void
-r_texture_color_mask(R_Texture render, s32 x0, s32 y0, s32 x1, s32 y1, R_Texture texture, Vector4 color, u32 mask) {
-  if (x0 > x1) swap_t(s32, x0, x1);
-  if (y0 > y1) swap_t(s32, y0, y1);
-  s32 min_x = x0;
-  s32 min_y = y0;
-  s32 max_x = x1;
-  s32 max_y = y1;
-  f32 dx = (f32)(max_x - min_x);
-  f32 dy = (f32)(max_y - min_y);
-  if (min_x < 0) min_x = 0;
-  if (min_y < 0) min_y = 0;
-  if (max_x > render.w) max_x = render.w;
-  if (max_y > render.h) max_y = render.h;
-  u32 *src_row = texture.data;
-  u32 *dst_row = render.data + min_y*render.pitch + min_x;
-  for (s32 y = min_y; y < max_y; y += 1) {
-    f32 ny = (y - min_y)/dy;
-    s32 yy = (s32)(ny*texture.h);
-    u32 *src_pixel = src_row + yy*texture.pitch;
-    u32 *dst_pixel = dst_row;
-    for (s32 x = min_x; x < max_x; x += 1) {
-      f32 nx = (x - min_x)/dx;
-      s32 xx = (s32)(nx*texture.w);
-      u32 src_color = *(src_pixel + xx);
-      if (src_color != mask) {
-        u32 dst_color = *dst_pixel;
-        u8 r0, g0, b0, a0;
-        u8 r1, g1, b1, a1;
-        argb_unpack(dst_color, &r0, &g0, &b0, &a0);
-        argb_unpack(src_color, &r1, &g1, &b1, &a1);
-        r1 = (u8)(r1*color.r);
-        g1 = (u8)(g1*color.g);
-        b1 = (u8)(b1*color.b);
-        a1 = (u8)(a1*color.a);
-        f32 t = a1/255.0f;
-        u8 r = (u8)(r0 + t*(r1 - r0));
-        u8 b = (u8)(b0 + t*(b1 - b0));
-        u8 g = (u8)(g0 + t*(g1 - g0));
-        u8 a = a0;
-        *dst_pixel = argb_pack(r, g, b, a);
-      }
-      dst_pixel += 1;
-    }
-    dst_row += render.pitch;
-  }
-}
-
-internal void
-r_char(R_Texture target, s32 x, s32 y, u8 c, Font font) {
+r_char(R_Texture render, Font font, u8 c, s32 x, s32 y, Vector4 color) {
   R_Texture texture = r_texture_from_font_glyph(font, c);
-  r_texture(target, x, y, x+texture.w, y+texture.h, texture);
+  r_texture(render, texture, x, y, x+texture.w, y+texture.h, color);
 }
 
 internal void
-r_char_mask(R_Texture target, s32 x, s32 y, u8 c, Font font, u32 mask) {
-  R_Texture texture = r_texture_from_font_glyph(font, c);
-  r_texture_mask(target, x, y, x+texture.w, y+texture.h, texture, mask);
-}
-
-internal void
-r_char_color_mask(R_Texture target, s32 x, s32 y, u8 c, Font font, Vector4 color, u32 mask) {
-  R_Texture texture = r_texture_from_font_glyph(font, c);
-  r_texture_color_mask(target, x, y, x+texture.w, y+texture.h, texture, color, mask);
-}
-
-internal void
-r_text(R_Texture target, s32 x, s32 y, String8 text, Font font) {
+r_text(R_Texture render, Font font, String8 text, s32 x, s32 y, Vector4 color) {
   s32 xx = x;
-  s32 yy = y;
   for_each_index(idx, text.len) {
-    r_char(target, xx, yy, text.str[idx], font);
-    xx += font.glyph_w;
-  }
-}
-
-internal void
-r_text_mask(R_Texture target, s32 x, s32 y, String8 text, Font font, u32 mask) {
-  s32 xx = x;
-  s32 yy = y;
-  for_each_index(idx, text.len) {
-    r_char_mask(target, xx, yy, text.str[idx], font, mask);
-    xx += font.glyph_w;
-  }
-}
-
-internal void
-r_text_color_mask(R_Texture target, s32 x, s32 y, String8 text, Font font, Vector4 color, u32 mask) {
-  s32 xx = x;
-  s32 yy = y;
-  for_each_index(idx, text.len) {
-    r_char_color_mask(target, xx, yy, text.str[idx], font, color, mask);
+    r_char(render, font, text.str[idx], xx, y, color);
     xx += font.glyph_w;
   }
 }
