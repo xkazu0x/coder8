@@ -51,37 +51,45 @@ struct UI_Button {
 ///////////////////
 // NOTE: Text Input
 
-#define TEXT_INPUT_BUFFER_SIZE 256
+#define TEXT_INPUT_SIZE_MAX 256
 typedef struct Text_Input Text_Input;
 struct Text_Input {
+  u8 data[TEXT_INPUT_SIZE_MAX];
+  u64 size;
   u64 cursor;
-  u64 buffer_size;
-  u8 buffer[TEXT_INPUT_BUFFER_SIZE];
 };
 
 internal b32
 text_input_attach(Text_Input *input, String8 s) {
-  u64 free_space = TEXT_INPUT_BUFFER_SIZE - input->buffer_size;
+  u64 free_space = TEXT_INPUT_SIZE_MAX - input->size;
   b32 result = (free_space > 0);
   if (result != 0) {
     u64 write_size = min(free_space, s.len);
-    u8 *dst = input->buffer + input->buffer_size;
+    u8 *dst = input->data + input->size;
     u8 *src = s.str;
     memory_copy(dst, src, write_size);
-    input->buffer_size += write_size;
-    input->cursor = input->buffer_size;
+    input->size += write_size;
+    input->cursor = input->size;
   }
   return(result);
 }
 
 internal String8
 text_input_get_result(Text_Input input) {
-  String8 result = str8_make(input.buffer, input.buffer_size);
+  String8 result = str8_make(input.data, input.size);
   return(result);
 }
 
-////////////////////
-// NOTE: File Search
+internal void
+text_input_reset_search(Text_Input *input) {
+  String8 text = text_input_get_result(*input);
+  String8 search = str8_skip_last_slash(text);
+  input->size -= search.len;
+  input->cursor -= search.len;
+}
+
+//////////////
+// NOTE: Types
 
 typedef struct File_Search File_Search;
 struct File_Search {
@@ -111,33 +119,122 @@ struct File_Search_Array {
   u64 count;
 };
 
-typedef struct File_Search_State File_Search_State;
-struct File_Search_State {
-  Arena *arena;
-  u64 arena_pop_to_pos;
-  u64 total_file_count;
-  File_Search_Array files;
+typedef struct File_View File_View;
+struct File_View {
+  String8 name;
+  String8 data;
+  u64 range_x0;
+  u64 range_y0;
+  u64 range_x1;
+  u64 range_y1;
+  u64 cursor_x;
+  u64 cursor_y;
+  u64 pinned_cursor_x;
+  String8_Array lines;
 };
 
-global File_Search_State *fs_state = 0;
+typedef enum Program_Mode {
+  PROGRAM_MODE_FILE_SEARCH,
+  PROGRAM_MODE_FILE_VIEW,
+} Program_Mode;
 
+typedef struct Program_State Program_State;
+struct Program_State {
+  Arena *static_arena;
+  Arena *frame_arena;
+
+  Font font;
+
+  WM_Window window;
+  R_Texture framebuffer;
+
+  Time_Info time_info;
+  b32 draw_time_info;
+
+  Program_Mode mode;
+  Text_Input input;
+
+  Arena *view_arena;
+  File_View file_view;
+  b32 file_opened;
+
+  Arena *search_arena;
+  File_Search_Array search_files;
+  u64 total_search_file_count;
+
+  s32 search_file_range0;
+  s32 search_file_range1;
+  u64 search_file_active_idx;
+};
+
+////////////////
+// NOTE: Globals
+
+global Program_State *state = 0;
+
+//////////////////
+// NOTE: Functions
+
+// NOTE: file view
+internal void
+file_view_open(String8 path, u64 range_x, u64 range_y) {
+  arena_clear(state->view_arena);
+  memory_zero_struct(&state->file_view);
+
+  File_View *v = &state->file_view;
+  v->name = str8_copy(state->view_arena, str8_skip_last_slash(path));
+  v->data = data_from_file_path(state->view_arena, path);
+  v->range_x0 = 0;
+  v->range_y0 = 0;
+  v->range_x1 = range_x;
+  v->range_y1 = range_y;
+  v->cursor_x = 0;
+  v->cursor_y = 0;
+
+  // NOTE: construct lines
+  {
+    Temp scratch = scratch_begin(0, 0);
+    String8_List list = {0};
+    u8 *ptr = v->data.str;
+    u8 *opl = ptr + v->data.len;
+    for (; ptr < opl;) {
+      u8 *first = ptr;
+      for (; ptr < opl; ptr += 1) {
+        if (*ptr == '\n') {
+          break;
+        }
+      }
+      String8 s = str8_range(first, ptr);
+      if (s.len > 0) {
+        str8_list_push(scratch.arena, &list, s);
+      }
+      ptr += 1;
+    }
+    v->lines = str8_array_from_list(state->view_arena, &list);
+    scratch_end(scratch);
+  }
+
+  state->file_opened = 1;
+}
+
+// NOTE: file search
 internal File_Search_Node *
-fs_list_push_node(File_Search_List *list, File_Search_Node *n) {
+file_search_list_push_node(File_Search_List *list, File_Search_Node *n) {
   sll_queue_push(list->first, list->last, n);
   list->count += 1;
   return(n);
 }
 
 internal File_Search_Node *
-fs_list_push(Arena *arena, File_Search_List *list, File_Search f) {
+file_search_list_push(Arena *arena, File_Search_List *list, File_Search data) {
   File_Search_Node *n = push_array(arena, File_Search_Node, 1);
-  fs_list_push_node(list, n);
-  n->v = f;
+  file_search_list_push_node(list, n);
+  n->v = data;
   return(n);
 }
 
 internal void
-fs_list_sort_by_relevance(File_Search_List *list) {
+file_search_list_sort_by_relevance(File_Search_List *list) {
   for_each_node(File_Search_Node, a, list->first) {
     for_each_node(File_Search_Node, b, list->first) {
       if (a->v.relevance < b->v.relevance) {
@@ -150,23 +247,15 @@ fs_list_sort_by_relevance(File_Search_List *list) {
 }
 
 internal void
-fs_init(void) {
-  Arena *arena = arena_alloc();
-  fs_state = push_array(arena, File_Search_State, 1);
-  fs_state->arena = arena;
-  fs_state->arena_pop_to_pos = arena_pos(fs_state->arena);
-}
-
-internal void
-fs_search_path(String8 search, String8 path) {
+file_search_path(String8 search, String8 path) {
   // NOTE: string search and separate directories and files into
   // different lists so we can draw directories first on top of files
   Temp scratch = scratch_begin(0, 0);
 
   // NOTE: reset arena and lists
-  arena_pop_to(fs_state->arena, fs_state->arena_pop_to_pos);
-  memory_zero_struct(&fs_state->files);
-  fs_state->total_file_count = 0;
+  arena_clear(state->search_arena);
+  memory_zero_struct(&state->search_files);
+  state->total_search_file_count = 0;
 
   // NOTE: construct file search lists
   File_Search_List files = {0};
@@ -182,7 +271,6 @@ fs_search_path(String8 search, String8 path) {
     f.is_directory = (info.props.flags & FILE_PROPERTY_FLAG_IS_DIRECTORY);
 
     File_Search_List *list_to_push = 0;
-
     if (f.name.str[0] == '.') {
       f.is_hidden = 1;
     }
@@ -221,29 +309,29 @@ fs_search_path(String8 search, String8 path) {
     }
 
     if (is_match) {
-      fs_list_push(scratch.arena, list_to_push, f);
+      file_search_list_push(scratch.arena, list_to_push, f);
     }
 
-    fs_state->total_file_count += 1;
+    state->total_search_file_count += 1;
   }
   file_iter_end(iter);
 
-  fs_list_sort_by_relevance(&directories);
-  fs_list_sort_by_relevance(&files);
+  file_search_list_sort_by_relevance(&directories);
+  file_search_list_sort_by_relevance(&files);
 
   // NOTE: construct array
   {
-    fs_state->files.count = files.count + directories.count;
-    fs_state->files.data = push_array(fs_state->arena, File_Search, fs_state->files.count);
+    state->search_files.count = files.count + directories.count;
+    state->search_files.data = push_array(state->search_arena, File_Search, state->search_files.count);
     u64 idx = 0;
     for_each_node(File_Search_Node, n, directories.first) {
-      fs_state->files.data[idx] = n->v;
-      fs_state->files.data[idx].name = str8_copy(fs_state->arena, n->v.name);
+      state->search_files.data[idx] = n->v;
+      state->search_files.data[idx].name = str8_copy(state->search_arena, n->v.name);
       idx += 1;
     }
     for_each_node(File_Search_Node, n, files.first) {
-      fs_state->files.data[idx] = n->v;
-      fs_state->files.data[idx].name = str8_copy(fs_state->arena, n->v.name);
+      state->search_files.data[idx] = n->v;
+      state->search_files.data[idx].name = str8_copy(state->search_arena, n->v.name);
       idx += 1;
     }
   }
@@ -251,107 +339,12 @@ fs_search_path(String8 search, String8 path) {
   scratch_end(scratch);
 }
 
-internal File_Search_Array
-fs_get_files(void) {
-  return(fs_state->files);
-}
-
-
-//////////////
-// NOTE: Types
-
-typedef struct File_View File_View;
-struct File_View {
-  String8 name;
-  String8 data;
-  u64 range_x0;
-  u64 range_y0;
-  u64 range_x1;
-  u64 range_y1;
-  u64 cursor_x;
-  u64 cursor_y;
-  u64 pinned_cursor_x;
-  String8_Array lines;
-};
-
-typedef struct Program_State Program_State;
-struct Program_State {
-  Arena *static_arena;
-  Arena *frame_arena;
-
-  Font font;
-
-  WM_Window window;
-  R_Texture framebuffer;
-
-  Time_Info time_info;
-  b32 draw_time_info;
-
-  Arena *file_arena;
-  File_View file_view;
-
-  Text_Input input;
-
-  s32 min_item_idx;
-  s32 max_item_idx;
-  u64 curr_item_idx;
-};
-
-////////////////
-// NOTE: Globals
-
-global Program_State *state = 0;
-
-//////////////////
-// NOTE: Functions
-
-// NOTE: file view
 internal void
-file_view_open(String8 path, u64 range_x, u64 range_y) {
-  arena_clear(state->file_arena);
-  memory_zero_struct(&state->file_view);
-
-  File_View *v = &state->file_view;
-  v->name = str8_copy(state->file_arena, str8_skip_last_slash(path));
-  v->data = data_from_file_path(state->file_arena, path);
-  v->range_x0 = 0;
-  v->range_y0 = 0;
-  v->range_x1 = range_x;
-  v->range_y1 = range_y;
-  v->cursor_x = 0;
-  v->cursor_y = 0;
-
-  // NOTE: construct lines
-  {
-    Temp scratch = scratch_begin(0, 0);
-    String8_List list = {0};
-    u8 *ptr = v->data.str;
-    u8 *opl = ptr + v->data.len;
-    for (; ptr < opl;) {
-      u8 *first = ptr;
-      for (; ptr < opl; ptr += 1) {
-        if (*ptr == '\n') {
-          break;
-        }
-      }
-      String8 s = str8_range(first, ptr);
-      if (s.len > 0) {
-        str8_list_push(scratch.arena, &list, s);
-      }
-      ptr += 1;
-    }
-    v->lines = str8_array_from_list(state->file_arena, &list);
-    scratch_end(scratch);
-  }
-}
-
-// NOTE: file search
-internal void
-file_search_path_and_reset_state(void) {
+search_path_for_files_and_reset_state(void) {
   String8 text = text_input_get_result(state->input);
   String8 path = str8_chop_past_last_slash(text);
   String8 search = str8_skip_last_slash(text);
-  fs_search_path(search, path);
+  file_search_path(search, path);
 
   s32 char_per_w = state->framebuffer.w/state->font.glyph_w;
   s32 char_per_h = state->framebuffer.h/state->font.glyph_h;
@@ -359,13 +352,11 @@ file_search_path_and_reset_state(void) {
   s32 cursor_y = (s32)(state->input.cursor/char_per_w);
   s32 info_y = cursor_y + 1;
   s32 button_y = info_y + 1;
-
   s32 button_per_h = char_per_h - button_y;
 
-  state->min_item_idx = 0;
-  state->max_item_idx = min(button_per_h, (s32)fs_state->files.count);
-
-  state->curr_item_idx = 0;
+  state->search_file_range0 = 0;
+  state->search_file_range1 = min(button_per_h, (s32)state->search_files.count);
+  state->search_file_active_idx = 0;
 }
 
 // NOTE: handle events
@@ -385,9 +376,167 @@ handle_window_events(WM_Event *event, b32 *should_quit) {
 }
 
 internal void
+handle_general_events(WM_Event *event) {
+  switch (event->type) {
+    case WM_EVENT_TYPE_PRESS: {
+      if (!event->is_repeat && event->key == WM_KEY_F5) {
+        state->draw_time_info = !state->draw_time_info;
+      }
+    } break;
+  }
+}
+
+internal void
+handle_file_search_events(WM_Event *event) {
+  b32 do_search = 0;
+
+  switch (event->type) {
+    case WM_EVENT_TYPE_PRESS: {
+      // NOTE: change program mode
+      if (event->key == WM_KEY_ESC && state->file_opened) {
+        text_input_reset_search(&state->input);
+        state->mode = PROGRAM_MODE_FILE_VIEW;
+        do_search = 1;
+      }
+      if (event->key == WM_KEY_RETURN && !event->is_repeat) {
+        if (state->search_files.count > 0) {
+          File_Search file = state->search_files.data[state->search_file_active_idx];
+          if (file.is_directory) {
+            text_input_reset_search(&state->input);
+            if (text_input_attach(&state->input, file.name)) {
+              do_search = 1;
+            }
+          } else {
+            Temp scratch = scratch_begin(0, 0);
+            s32 char_per_w = state->framebuffer.w/state->font.glyph_w;
+            s32 char_per_h = state->framebuffer.h/state->font.glyph_h;
+            String8 text = text_input_get_result(state->input);
+            String8 path = str8_chop_past_last_slash(text);
+            String8 file_path = str8_cat(scratch.arena, path, file.name);
+            file_view_open(file_path, char_per_w - 1, char_per_h - 1);
+            text_input_reset_search(&state->input);
+            state->mode = PROGRAM_MODE_FILE_VIEW;
+            do_search = 1;
+            scratch_end(scratch);
+          }
+        }
+      }
+
+      // NOTE: cursor movement
+      if (event->key == WM_KEY_LEFT) {
+        if (event->modifiers & WM_MODIFIERS_CTRL) {
+          String8 text = text_input_get_result(state->input);
+          String8 path = str8_chop_past_last_slash(text);
+          state->input.cursor = path.len;
+        } else {
+          String8 text = text_input_get_result(state->input);
+          String8 path = str8_chop_past_last_slash(text);
+          if (state->input.cursor > path.len) {
+            state->input.cursor -= 1;
+          }
+        }
+      }
+      if (event->key == WM_KEY_RIGHT) {
+        if (event->modifiers & WM_MODIFIERS_CTRL) {
+          state->input.cursor = state->input.size;
+        } else {
+          if (state->input.cursor < state->input.size) {
+            state->input.cursor += 1;
+          }
+        }
+      }
+
+      // NOTE: select file
+      if (event->key == WM_KEY_N && event->modifiers & WM_MODIFIERS_CTRL) {
+        if (state->search_file_active_idx < state->search_files.count - 1) {
+          state->search_file_active_idx += 1;
+          if (state->search_file_active_idx == state->search_file_range1) {
+            state->search_file_range0 += 1;
+            state->search_file_range1 += 1;
+          }
+        }
+      }
+      if (event->key == WM_KEY_P && event->modifiers & WM_MODIFIERS_CTRL) {
+        if (state->search_file_active_idx > 0) {
+          state->search_file_active_idx -= 1;
+          if (state->search_file_active_idx < state->search_file_range0) {
+            state->search_file_range0 -= 1;
+            state->search_file_range1 -= 1;
+          }
+        }
+      }
+
+      // NOTE: modify text input buffer
+      if (event->key == WM_KEY_BACKSPACE) {
+        if (event->modifiers & WM_MODIFIERS_CTRL) {
+          if (state->input.cursor > 0 && state->input.size > 0) {
+            u8 *ptr = state->input.data + state->input.cursor - 1;
+            if (*ptr == '/') ptr -= 1;
+            for (; ptr >= state->input.data; ptr -= 1) {
+              if (*ptr == '/') {
+                break;
+              }
+            }
+            u64 chop_size = (state->input.data + state->input.cursor) - (ptr + 1);
+            u64 copy_size = state->input.size - state->input.cursor;
+            u8 *src = state->input.data + state->input.cursor;
+            u8 *dst = src - chop_size;
+            memory_copy(dst, src, copy_size);
+            state->input.size -= chop_size;
+            state->input.cursor -= chop_size;
+            do_search = 1;
+          }
+        } else {
+          if (state->input.cursor > 0 && state->input.size > 0) {
+            u64 amt = state->input.size - state->input.cursor;
+            u8 *src = state->input.data + state->input.cursor;
+            u8 *dst = src - 1;
+            memory_copy(dst, src, amt);
+            state->input.size -= 1;
+            state->input.cursor -= 1;
+            do_search = 1;
+          }
+        }
+      }
+      if (event->key == WM_KEY_TAB && !event->is_repeat) {
+        if (state->search_files.count > 0) {
+          File_Search file = state->search_files.data[state->search_file_active_idx];
+          text_input_reset_search(&state->input);
+          if (text_input_attach(&state->input, file.name)) {
+            do_search = 1;
+          }
+        }
+      }
+    } break;
+
+    case WM_EVENT_TYPE_TEXT_INPUT: {
+      if (state->input.size < TEXT_INPUT_SIZE_MAX) {
+        u64 amt = state->input.size - state->input.cursor;
+        u8 *src = state->input.data + state->input.cursor;
+        u8 *dst = src + 1;
+        memory_copy(dst, src, amt);
+        state->input.data[state->input.cursor] = correct_slash_from_char((u8)event->character);
+        state->input.size += 1;
+        state->input.cursor += 1;
+        do_search = 1;
+      }
+    } break;
+  }
+
+  if (do_search) {
+    search_path_for_files_and_reset_state();
+  }
+}
+
+internal void
 handle_file_view_events(WM_Event *event) {
   switch (event->type) {
     case WM_EVENT_TYPE_PRESS: {
+      // NOTE: change program mode
+      if (event->key == WM_KEY_ESC) {
+        state->mode = PROGRAM_MODE_FILE_SEARCH;
+      }
+
       // NOTE: horizontal cursor movement
       if (event->key == WM_KEY_H) {
         if (state->file_view.cursor_x > 0) {
@@ -459,214 +608,17 @@ handle_file_view_events(WM_Event *event) {
   }
 }
 
+// NOTE: modes frame
 internal void
-handle_input_events(WM_Event *event, b32 *should_quit) {
-  b32 do_search = 0;
-  Text_Input *input = &state->input;
-
-  switch (event->type) {
-    case WM_EVENT_TYPE_PRESS: {
-      if (event->modifiers & WM_MODIFIERS_CTRL) {
-        if (event->key == WM_KEY_LEFT) {
-          String8 text = text_input_get_result(*input);
-          String8 path = str8_chop_past_last_slash(text);
-          input->cursor = path.len;
-        }
-
-        if (event->key == WM_KEY_RIGHT) {
-          input->cursor = input->buffer_size;
-        }
-
-        if (event->key == WM_KEY_BACKSPACE) {
-          if (input->cursor > 0 && input->buffer_size > 0) {
-            u8 *ptr = input->buffer + input->cursor - 1;
-            if (*ptr == '/') ptr -= 1;
-            for (; ptr >= input->buffer; ptr -= 1) {
-              if (*ptr == '/') {
-                break;
-              }
-            }
-            u64 chop_size = (input->buffer + input->cursor) - (ptr + 1);
-            u64 copy_size = input->buffer_size - input->cursor;
-            u8 *src = input->buffer + input->cursor;
-            u8 *dst = src - chop_size;
-            memory_copy(dst, src, copy_size);
-            input->buffer_size -= chop_size;
-            input->cursor -= chop_size;
-            do_search = 1;
-          }
-        }
-
-        if (event->key == WM_KEY_N) {
-          if (state->curr_item_idx < fs_state->files.count - 1) {
-            state->curr_item_idx += 1;
-            if (state->curr_item_idx == state->max_item_idx) {
-              state->min_item_idx += 1;
-              state->max_item_idx += 1;
-            }
-          }
-        }
-
-        if (event->key == WM_KEY_P) {
-          if (state->curr_item_idx > 0) {
-            state->curr_item_idx -= 1;
-            if (state->curr_item_idx < state->min_item_idx) {
-              state->min_item_idx -= 1;
-              state->max_item_idx -= 1;
-            }
-          }
-        }
-      }
-
-      else {
-        if (event->key == WM_KEY_LEFT) {
-          String8 text = text_input_get_result(*input);
-          String8 path = str8_chop_past_last_slash(text);
-          if (input->cursor > path.len) {
-            input->cursor -= 1;
-          }
-        }
-
-        if (event->key == WM_KEY_RIGHT) {
-          if (input->cursor < input->buffer_size) {
-            input->cursor += 1;
-          }
-        }
-
-        if (event->key == WM_KEY_BACKSPACE) {
-          if (input->cursor > 0 && input->buffer_size > 0) {
-            u64 amt = input->buffer_size - input->cursor;
-            u8 *src = input->buffer + input->cursor;
-            u8 *dst = src - 1;
-            memory_copy(dst, src, amt);
-            input->buffer_size -= 1;
-            input->cursor -= 1;
-            do_search = 1;
-          }
-        }
-
-        if (!event->is_repeat && event->key == WM_KEY_TAB) {
-          if (fs_state->files.count > 0) {
-            String8 name = fs_state->files.data[state->curr_item_idx].name;
-            String8 text = text_input_get_result(*input);
-            String8 search = str8_skip_last_slash(text);
-            input->buffer_size -= search.len;
-            input->cursor -= search.len;
-            if (text_input_attach(input, name)) {
-              do_search = 1;
-            }
-          }
-        }
-      }
-      if (!event->is_repeat && event->key == WM_KEY_F5) {
-        state->draw_time_info = !state->draw_time_info;
-      }
-    } break;
-
-    case WM_EVENT_TYPE_TEXT_INPUT: {
-      if (input->buffer_size < TEXT_INPUT_BUFFER_SIZE) {
-        u64 amt = input->buffer_size - input->cursor;
-        u8 *src = input->buffer + input->cursor;
-        u8 *dst = src + 1;
-        memory_copy(dst, src, amt);
-        input->buffer[input->cursor] = correct_slash_from_char((u8)event->character);
-        input->buffer_size += 1;
-        input->cursor += 1;
-        do_search = 1;
-      }
-    } break;
-  }
-
-  if (do_search) {
-    file_search_path_and_reset_state();
-  }
-}
-
-/////////////////////
-// NOTE: Entry Points
-
-internal b32
-frame(void) {
-  b32 should_quit = 0;
-
-  Arena *frame_arena = state->frame_arena;
-  arena_clear(state->frame_arena);
-
+file_search_frame(void) {
   R_Texture framebuffer = state->framebuffer;
   Font font = state->font;
 
-  //////////////////////
-  // NOTE: Handle Events
-
-  Temp scratch0 = scratch_begin(0, 0);
-  WM_Event_List events = wm_get_events(scratch0.arena, 0);
-  for_each_node(WM_Event, event, events.first) {
-    handle_window_events(event, &should_quit);
-    handle_file_view_events(event);
-    // handle_input_events(event, &should_quit);
-  }
-  scratch_end(scratch0);
-
   ///////////////
-  // NOTE: Render
-
-  r_clear(framebuffer, COLOR_BLACK);
-
-  s32 offset_x = 0;
-  s32 offset_y = 0;
-
-  // NOTE: draw header
-  {
-    s32 x0 = offset_x;
-    s32 y0 = offset_y;
-    s32 x1 = framebuffer.w;
-    s32 y1 = font.glyph_h;
-    r_rect(framebuffer, x0, y0, x1, y1, COLOR_BLACK);
-
-    s32 x = x0;
-    s32 y = y0;
-    Vector4 color = normal_from_argb(COLOR_GRAY);
-    r_text(framebuffer, font, state->file_view.name, x, y, color);
-
-    String8 file_info = str8f(frame_arena, "%llu/%llu", state->file_view.cursor_y + 1, state->file_view.lines.count);
-    x = (s32)(framebuffer.w - file_info.len*font.glyph_w);
-    r_text(framebuffer, font, file_info, x, y, color);
-
-    offset_y += 1;
-  }
-
-  // NOTE: draw cursor
-  {
-    s32 x0 = (s32)(offset_x + state->file_view.cursor_x - state->file_view.range_x0)*font.glyph_w;
-    s32 y0 = (s32)(offset_y + state->file_view.cursor_y - state->file_view.range_y0)*font.glyph_h;
-    s32 x1 = x0 + font.glyph_w;
-    s32 y1 = y0 + font.glyph_h;
-    r_rect(framebuffer, offset_x*font.glyph_w, y0, framebuffer.w, y1, COLOR_GRAY_DARK);
-    r_rect(framebuffer, x0, y0, x1, y1, COLOR_GREEN_LIGHT);
-  }
-
-
-  // NOTE: draw lines
-  {
-    s32 x = offset_x*font.glyph_w;
-    s32 y = offset_y*font.glyph_h;
-    Vector4 color = normal_from_argb(COLOR_WHITE);
-    u64 item_count = min((state->file_view.range_y1 - state->file_view.range_y0), state->file_view.lines.count);
-    for (u64 idx = 0; idx < item_count; idx += 1) {
-      u64 line_idx = state->file_view.range_y0 + idx;
-      String8 s = str8_substr(state->file_view.lines.data[line_idx], state->file_view.range_x0, state->file_view.range_x1);
-      r_text(framebuffer, font, s, x, y, color);
-      y += font.glyph_h;
-    }
-  }
-
-#if 0
-  //
   // NOTE: Update
-  //
 
-  s32 char_per_w = state->framebuffer.w/font.glyph_w;
-  s32 char_per_h = state->framebuffer.h/font.glyph_h;
+  s32 char_per_w = framebuffer.w/font.glyph_w;
+  s32 char_per_h = framebuffer.h/font.glyph_h;
 
   s32 cursor_x = (s32)(state->input.cursor%char_per_w);
   s32 cursor_y = (s32)(state->input.cursor/char_per_w);
@@ -681,32 +633,32 @@ frame(void) {
   s32 button_y = info_y + 1;
 
   s32 button_per_h = char_per_h - button_y;
-  File_Search_Array files = fs_get_files();
+  File_Search_Array files = state->search_files;
 
   // NOTE: construct lines from text input
   String8_List lines = {0};
   {
-    u8 *ptr = state->input.buffer;
-    u8 *opl = ptr + state->input.buffer_size;
+    u8 *ptr = state->input.data;
+    u8 *opl = ptr + state->input.size;
     for (; ptr < opl;) {
       u64 size_left = opl - ptr;
       u64 len = min(char_per_w, size_left);
       String8 line = str8_make(ptr, len);
-      str8_list_push(frame_arena, &lines, line);
+      str8_list_push(state->frame_arena, &lines, line);
       ptr += len;
     }
   }
 
   // NOTE: construct buttons
   u64 button_count = min(button_per_h, files.count);
-  UI_Button *buttons = push_array(frame_arena, UI_Button, button_count);
+  UI_Button *buttons = push_array(state->frame_arena, UI_Button, button_count);
   {
     s32 x0 = button_x*font.glyph_w;
     s32 y0 = button_y*font.glyph_h;
     s32 x1 = framebuffer.w;
     s32 y1 = y0 + font.glyph_h;
     for_each_index(button_idx, button_count) {
-      u64 item_idx = state->min_item_idx + button_idx;
+      u64 item_idx = state->search_file_range0 + button_idx;
       File_Search *f = files.data + item_idx;
       UI_Button *b = buttons + button_idx;
       b->label = str8_prefix(f->name, char_per_w - button_x);
@@ -721,15 +673,14 @@ frame(void) {
       b->bg0_color = COLOR_BLACK;
       b->fg1_color = COLOR_GREEN_DARK;
       b->bg1_color = COLOR_GRAY_DARK;
-      b->is_active = (item_idx == state->curr_item_idx);
+      b->is_active = (item_idx == state->search_file_active_idx);
       y0 += font.glyph_h;
       y1 = y0 + font.glyph_h;
     }
   }
 
-  //
+  ///////////////
   // NOTE: Render
-  //
 
   r_clear(framebuffer, COLOR_BLACK);
 
@@ -753,12 +704,12 @@ frame(void) {
     }
   }
 
-  // NOTE: draw items info
+  // NOTE: draw info
   {
     s32 x = info_x*font.glyph_w;
     s32 y = info_y*font.glyph_h;
     Vector4 color = normal_from_argb(COLOR_GRAY);
-    String8 text = str8f(state->frame_arena, "items: %llu/%llu %d", files.count, fs_state->total_file_count, state->curr_item_idx);
+    String8 text = str8f(state->frame_arena, "items: %llu/%llu %d", files.count, state->total_search_file_count, state->search_file_active_idx);
     r_text(framebuffer, font, text, x, y, color);
   }
 
@@ -793,24 +744,118 @@ frame(void) {
       }
     }
   }
-#endif
+}
 
-  // NOTE: draw time info
-  if (state->draw_time_info) {
-    Time_Info info = state->time_info;
-    Vector4 color = normal_from_argb(COLOR_GREEN_LIGHT);
-    String8 text0 = str8f(frame_arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_us_per_frame), us_to_ms(info.last_us_per_frame));
-    String8 text1 = str8f(frame_arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_raw_us_per_frame), us_to_ms(info.last_raw_us_per_frame));
-    s32 x = framebuffer.w - (s32)text0.len*font.glyph_w;
-    s32 y = framebuffer.h - 2*font.glyph_h;
-    r_text(framebuffer, font, text0, x, y, color);
-    x = framebuffer.w - (s32)text1.len*font.glyph_w;
-    y = framebuffer.h - font.glyph_h;
-    r_text(framebuffer, font, text1, x, y, color);
+internal void
+file_view_frame(void) {
+  R_Texture framebuffer = state->framebuffer;
+  Font font = state->font;
+
+  s32 offset_x = 0;
+  s32 offset_y = 0;
+
+  // NOTE: clear
+  r_clear(framebuffer, COLOR_BLACK);
+
+  // NOTE: draw header
+  {
+    s32 x0 = offset_x;
+    s32 y0 = offset_y;
+    s32 x1 = framebuffer.w;
+    s32 y1 = font.glyph_h;
+    r_rect(framebuffer, x0, y0, x1, y1, COLOR_BLACK);
+
+    s32 x = x0;
+    s32 y = y0;
+    Vector4 color = normal_from_argb(COLOR_GRAY);
+    r_text(framebuffer, font, state->file_view.name, x, y, color);
+
+    String8 file_info = str8f(state->frame_arena, "%llu/%llu", state->file_view.cursor_y + 1, state->file_view.lines.count);
+    x = (s32)(framebuffer.w - file_info.len*font.glyph_w);
+    r_text(framebuffer, font, file_info, x, y, color);
+
+    offset_y += 1;
   }
 
-  // NOTE: present
-  r_window_blit(state->window, framebuffer);
+  // NOTE: draw cursor
+  {
+    s32 x0 = (s32)(offset_x + state->file_view.cursor_x - state->file_view.range_x0)*font.glyph_w;
+    s32 y0 = (s32)(offset_y + state->file_view.cursor_y - state->file_view.range_y0)*font.glyph_h;
+    s32 x1 = x0 + font.glyph_w;
+    s32 y1 = y0 + font.glyph_h;
+    r_rect(framebuffer, offset_x*font.glyph_w, y0, framebuffer.w, y1, COLOR_GRAY_DARK);
+    r_rect(framebuffer, x0, y0, x1, y1, COLOR_GREEN_LIGHT);
+  }
+
+
+  // NOTE: draw lines
+  {
+    s32 x = offset_x*font.glyph_w;
+    s32 y = offset_y*font.glyph_h;
+    Vector4 color = normal_from_argb(COLOR_WHITE);
+    u64 item_count = min((state->file_view.range_y1 - state->file_view.range_y0), state->file_view.lines.count);
+    for (u64 idx = 0; idx < item_count; idx += 1) {
+      u64 line_idx = state->file_view.range_y0 + idx;
+      String8 s = str8_substr(state->file_view.lines.data[line_idx], state->file_view.range_x0, state->file_view.range_x1);
+      r_text(framebuffer, font, s, x, y, color);
+      y += font.glyph_h;
+    }
+  }
+}
+
+internal void
+time_info_draw(void) {
+  Time_Info info = state->time_info;
+  R_Texture framebuffer = state->framebuffer;
+  Font font = state->font;
+  Vector4 color = normal_from_argb(COLOR_GREEN_LIGHT);
+  String8 text0 = str8f(state->frame_arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_us_per_frame), us_to_ms(info.last_us_per_frame));
+  String8 text1 = str8f(state->frame_arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_raw_us_per_frame), us_to_ms(info.last_raw_us_per_frame));
+  s32 x = framebuffer.w - (s32)text0.len*font.glyph_w;
+  s32 y = framebuffer.h - 2*font.glyph_h;
+  r_text(framebuffer, font, text0, x, y, color);
+  x = framebuffer.w - (s32)text1.len*font.glyph_w;
+  y = framebuffer.h - font.glyph_h;
+  r_text(framebuffer, font, text1, x, y, color);
+}
+
+/////////////////////
+// NOTE: Entry Points
+
+internal b32
+frame(void) {
+  b32 should_quit = 0;
+  arena_clear(state->frame_arena);
+
+  //////////////////////
+  // NOTE: Handle Events
+
+  Temp scratch0 = scratch_begin(0, 0);
+  WM_Event_List events = wm_get_events(scratch0.arena, 0);
+  for_each_node(WM_Event, event, events.first) {
+    handle_window_events(event, &should_quit);
+    handle_general_events(event);
+    switch (state->mode) {
+      case PROGRAM_MODE_FILE_SEARCH: {handle_file_search_events(event);} break;
+      case PROGRAM_MODE_FILE_VIEW: {handle_file_view_events(event);} break;
+    }
+  }
+  scratch_end(scratch0);
+
+  ///////////////
+  // NOTE: Frames
+
+  switch (state->mode) {
+    case PROGRAM_MODE_FILE_SEARCH: {file_search_frame();} break;
+    case PROGRAM_MODE_FILE_VIEW: {file_view_frame();} break;
+  }
+
+  if (state->draw_time_info) time_info_draw();
+
+  ////////////////
+  // NOTE: Present
+
+  r_window_blit(state->window, state->framebuffer);
 
   return(should_quit);
 }
@@ -820,7 +865,6 @@ entry_point(int argc, char **argv) {
   timeBeginPeriod(1);
 
   wm_init();
-  fs_init();
   r_init();
   r_setup(&(R_Setup_Desc){
     .mask_color = 1,
@@ -832,7 +876,8 @@ entry_point(int argc, char **argv) {
   state = push_array(arena, Program_State, 1);
   state->static_arena = arena;
   state->frame_arena = arena_alloc();
-  state->file_arena = arena_alloc();
+  state->view_arena = arena_alloc();
+  state->search_arena = arena_alloc();
 
   {
     Temp scratch = scratch_begin(0, 0);
@@ -855,23 +900,9 @@ entry_point(int argc, char **argv) {
   state->window = wm_window_open(window_name, window_w, window_h);
   state->framebuffer = r_texture_alloc(state->static_arena, render_w, render_h);
 
-  s32 char_per_w = state->framebuffer.w/state->font.glyph_w;
-  s32 char_per_h = state->framebuffer.h/state->font.glyph_h;
-
-  file_view_open(s("../src/katharsis_main.c"), char_per_w - 1, char_per_h - 1);
-
-  // {
-  //   Temp scratch = scratch_begin(0, 0);
-  //   String8_List path_list = str8_split_path(scratch.arena, get_process_info()->initial_path);
-  //   String_Join join_param = {.sep = s("/"), .post = s("/")};
-  //   String8 initial_path = str8_list_join(scratch.arena, &path_list, &join_param);
-  //   text_input_attach(&state->input, initial_path);
-  //   scratch_end(scratch);
-  // }
-  //
-  // file_search_path_and_reset_state();
-
   state->draw_time_info = 1;
+
+  search_path_for_files_and_reset_state();
 
   f32 target_hz = wm_get_system_info()->default_refresh_rate;
   u64 target_us_per_frame = (u64)(million(1.0f)/target_hz);
