@@ -20,6 +20,9 @@ w32_file_iter_from_handle(File_Iter handle) {
 internal File_Property_Flags
 w32_file_property_flags_from_dwFileAttributes(DWORD dwFileAttributes) {
   File_Property_Flags result = 0;
+  if (dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) {
+    result |= FILE_PROPERTY_FLAG_IS_HIDDEN;
+  }
   if (dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
     result |= FILE_PROPERTY_FLAG_IS_DIRECTORY;
   }
@@ -232,19 +235,19 @@ file_iter_next(Arena *arena, File_Iter handle, File_Info *info_out) {
     case 0: {
       if (!iter->should_stop && iter->handle != INVALID_HANDLE_VALUE) {
         do {
-          b32 file_is_usable = 1;
+          b32 is_usable = 1;
 
           WCHAR *file_name = iter->find_data.cFileName;
           if (file_name[0] == '.') {
             if (file_name[1] == 0) {
-              file_is_usable = 0;
+              is_usable = 0;
             }
             else if (file_name[1] == '.' && file_name[2] == 0) {
-              file_is_usable = 0;
+              is_usable = 0;
             }
           }
 
-          if (file_is_usable) {
+          if (is_usable) {
             u32 size_lo = iter->find_data.nFileSizeLow;
             u32 size_hi = iter->find_data.nFileSizeHigh;
             DWORD attributes = iter->find_data.dwFileAttributes;

@@ -87,6 +87,7 @@ typedef struct File_Search File_Search;
 struct File_Search {
   String8 name;
   u64 relevance;
+  b32 is_hidden;
   b32 is_directory;
   b32 is_executable;
 };
@@ -177,13 +178,19 @@ fs_search_path(String8 search, String8 path) {
   while (file_iter_next(scratch.arena, iter, &info)) {
     File_Search f = {0};
     f.name = info.name;
+    f.is_hidden = (info.props.flags & FILE_PROPERTY_FLAG_IS_HIDDEN);
     f.is_directory = (info.props.flags & FILE_PROPERTY_FLAG_IS_DIRECTORY);
 
     File_Search_List *list_to_push = 0;
+
+    if (f.name.str[0] == '.') {
+      f.is_hidden = 1;
+    }
     if (f.is_directory) {
       list_to_push = &directories;
       f.name = str8_cat(scratch.arena, f.name, s("/"));
-    } else {
+    }
+    else {
       list_to_push = &files;
       if (str8_ends_with(f.name, s("exe")) || str8_ends_with(f.name, s("bat"))) {
         f.name = str8_cat(scratch.arena, f.name, s("*"));
@@ -250,14 +257,26 @@ fs_get_files(void) {
 }
 
 
-////////////////
-// NOTE: Globals
+//////////////
+// NOTE: Types
 
-#define MAX_CHAR_PER_W 32
+typedef struct File_View File_View;
+struct File_View {
+  String8 name;
+  String8 data;
+  u64 range_x0;
+  u64 range_y0;
+  u64 range_x1;
+  u64 range_y1;
+  u64 cursor_x;
+  u64 cursor_y;
+  u64 pinned_cursor_x;
+  String8_Array lines;
+};
 
 typedef struct Program_State Program_State;
 struct Program_State {
-  Arena *arena;
+  Arena *static_arena;
   Arena *frame_arena;
 
   Font font;
@@ -268,17 +287,65 @@ struct Program_State {
   Time_Info time_info;
   b32 draw_time_info;
 
+  Arena *file_arena;
+  File_View file_view;
+
   Text_Input input;
-  s32 item_min_idx;
-  s32 item_max_idx;
+
+  s32 min_item_idx;
+  s32 max_item_idx;
   u64 curr_item_idx;
 };
 
+////////////////
+// NOTE: Globals
+
 global Program_State *state = 0;
 
-//////////////////////////
-// NOTE: Program Functions
+//////////////////
+// NOTE: Functions
 
+// NOTE: file view
+internal void
+file_view_open(String8 path, u64 range_x, u64 range_y) {
+  arena_clear(state->file_arena);
+  memory_zero_struct(&state->file_view);
+
+  File_View *v = &state->file_view;
+  v->name = str8_copy(state->file_arena, str8_skip_last_slash(path));
+  v->data = data_from_file_path(state->file_arena, path);
+  v->range_x0 = 0;
+  v->range_y0 = 0;
+  v->range_x1 = range_x;
+  v->range_y1 = range_y;
+  v->cursor_x = 0;
+  v->cursor_y = 0;
+
+  // NOTE: construct lines
+  {
+    Temp scratch = scratch_begin(0, 0);
+    String8_List list = {0};
+    u8 *ptr = v->data.str;
+    u8 *opl = ptr + v->data.len;
+    for (; ptr < opl;) {
+      u8 *first = ptr;
+      for (; ptr < opl; ptr += 1) {
+        if (*ptr == '\n') {
+          break;
+        }
+      }
+      String8 s = str8_range(first, ptr);
+      if (s.len > 0) {
+        str8_list_push(scratch.arena, &list, s);
+      }
+      ptr += 1;
+    }
+    v->lines = str8_array_from_list(state->file_arena, &list);
+    scratch_end(scratch);
+  }
+}
+
+// NOTE: file search
 internal void
 file_search_path_and_reset_state(void) {
   String8 text = text_input_get_result(state->input);
@@ -295,53 +362,13 @@ file_search_path_and_reset_state(void) {
 
   s32 button_per_h = char_per_h - button_y;
 
-  state->item_min_idx = 0;
-  state->item_max_idx = min(button_per_h, (s32)fs_state->files.count);
+  state->min_item_idx = 0;
+  state->max_item_idx = min(button_per_h, (s32)fs_state->files.count);
 
   state->curr_item_idx = 0;
 }
 
-internal void
-pg_init(void) {
-  Arena *arena = arena_alloc();
-  state = push_array(arena, Program_State, 1);
-  state->arena = arena;
-  state->frame_arena = arena_alloc();
-
-  {
-    Temp scratch = scratch_begin(0, 0);
-    String8 data_path = path_absolute_dst_from_relative_dst_src(scratch.arena, s("../data"), get_process_info()->binary_path);
-    assert(set_current_path(data_path));
-    scratch_end(scratch);
-  }
-
-  state->font = font_load_from_image_file_path(arena, s("images/pico8_font.bmp"), 4, 6, s(" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~ "));
-
-  u32 render_w = 128;
-  u32 render_h = 128;
-
-  u32 window_scale = 5;
-
-  u32 window_w = render_w*window_scale;
-  u32 window_h = render_h*window_scale;
-
-  String8 window_name = s("katharsis");
-
-  state->window = wm_window_open(window_name, window_w, window_h);
-  state->framebuffer = r_texture_alloc(arena, render_w, render_h);
-
-  {
-    Temp scratch = scratch_begin(0, 0);
-    String8_List path_list = str8_split_path(scratch.arena, get_process_info()->initial_path);
-    String_Join join_param = {.sep = s("/"), .post = s("/")};
-    String8 initial_path = str8_list_join(scratch.arena, &path_list, &join_param);
-    text_input_attach(&state->input, initial_path);
-    scratch_end(scratch);
-  }
-
-  file_search_path_and_reset_state();
-}
-
+// NOTE: handle events
 internal void
 handle_window_events(WM_Event *event, b32 *should_quit) {
   switch (event->type) {
@@ -349,10 +376,83 @@ handle_window_events(WM_Event *event, b32 *should_quit) {
       *should_quit = 1;
     } break;
     case WM_EVENT_TYPE_PRESS: {
-      if (!event->is_repeat) {
-        if (event->key == WM_KEY_F11) {
-          b32 is_fullscreen = wm_window_is_fullscreen(state->window);
-          wm_window_set_fullscreen(state->window, !is_fullscreen);
+      if (!event->is_repeat && event->key == WM_KEY_F11) {
+        b32 is_fullscreen = wm_window_is_fullscreen(state->window);
+        wm_window_set_fullscreen(state->window, !is_fullscreen);
+      }
+    } break;
+  }
+}
+
+internal void
+handle_file_view_events(WM_Event *event) {
+  switch (event->type) {
+    case WM_EVENT_TYPE_PRESS: {
+      // NOTE: horizontal cursor movement
+      if (event->key == WM_KEY_H) {
+        if (state->file_view.cursor_x > 0) {
+          state->file_view.cursor_x -= 1;
+          state->file_view.pinned_cursor_x = state->file_view.cursor_x;
+          if (state->file_view.cursor_x < state->file_view.range_x0) {
+            state->file_view.range_x0 -= 1;
+            state->file_view.range_x1 -= 1;
+          }
+        }
+      }
+      if (event->key == WM_KEY_L) {
+        if (state->file_view.cursor_x < state->file_view.lines.data[state->file_view.cursor_y].len - 1) {
+          state->file_view.cursor_x += 1;
+          state->file_view.pinned_cursor_x = state->file_view.cursor_x;
+          if (state->file_view.cursor_x == state->file_view.range_x1) {
+            state->file_view.range_x0 += 1;
+            state->file_view.range_x1 += 1;
+          }
+        }
+      }
+
+      // NOTE: horizontal cursor movement
+      if (event->key == WM_KEY_J) {
+        if (state->file_view.cursor_y < state->file_view.lines.count - 1) {
+          state->file_view.cursor_y += 1;
+          if (state->file_view.cursor_y == state->file_view.range_y1) {
+            state->file_view.range_y0 += 1;
+            state->file_view.range_y1 += 1;
+          }
+
+          // NOTE: adjust x axis if needed
+          u64 curr_line_size = state->file_view.lines.data[state->file_view.cursor_y].len - 1;
+          if (state->file_view.pinned_cursor_x > curr_line_size) {
+            state->file_view.cursor_x = curr_line_size;
+            if (state->file_view.cursor_x < state->file_view.range_x0) {
+              s32 amt = (s32)state->file_view.range_x0 - (s32)state->file_view.cursor_x;
+              state->file_view.range_x0 -= amt;
+              state->file_view.range_x1 -= amt;
+            }
+          } else {
+            state->file_view.cursor_x = state->file_view.pinned_cursor_x;
+          }
+        }
+      }
+      if (event->key == WM_KEY_K) {
+        if (state->file_view.cursor_y > 0) {
+          state->file_view.cursor_y -= 1;
+          if (state->file_view.cursor_y < state->file_view.range_y0) {
+            state->file_view.range_y0 -= 1;
+            state->file_view.range_y1 -= 1;
+          }
+
+          // NOTE: adjust x axis if needed
+          u64 curr_line_size = state->file_view.lines.data[state->file_view.cursor_y].len - 1;
+          if (state->file_view.pinned_cursor_x > curr_line_size) {
+            state->file_view.cursor_x = curr_line_size;
+            if (state->file_view.cursor_x < state->file_view.range_x0) {
+              s32 amt = (s32)state->file_view.range_x0 - (s32)state->file_view.cursor_x;
+              state->file_view.range_x0 -= amt;
+              state->file_view.range_x1 -= amt;
+            }
+          } else {
+            state->file_view.cursor_x = state->file_view.pinned_cursor_x;
+          }
         }
       }
     } break;
@@ -400,9 +500,9 @@ handle_input_events(WM_Event *event, b32 *should_quit) {
         if (event->key == WM_KEY_N) {
           if (state->curr_item_idx < fs_state->files.count - 1) {
             state->curr_item_idx += 1;
-            if (state->curr_item_idx == state->item_max_idx) {
-              state->item_min_idx += 1;
-              state->item_max_idx += 1;
+            if (state->curr_item_idx == state->max_item_idx) {
+              state->min_item_idx += 1;
+              state->max_item_idx += 1;
             }
           }
         }
@@ -410,9 +510,9 @@ handle_input_events(WM_Event *event, b32 *should_quit) {
         if (event->key == WM_KEY_P) {
           if (state->curr_item_idx > 0) {
             state->curr_item_idx -= 1;
-            if (state->curr_item_idx < state->item_min_idx) {
-              state->item_min_idx -= 1;
-              state->item_max_idx -= 1;
+            if (state->curr_item_idx < state->min_item_idx) {
+              state->min_item_idx -= 1;
+              state->max_item_idx -= 1;
             }
           }
         }
@@ -495,16 +595,72 @@ frame(void) {
   R_Texture framebuffer = state->framebuffer;
   Font font = state->font;
 
-  //
+  //////////////////////
   // NOTE: Handle Events
-  //
 
-  WM_Event_List events = wm_get_events(frame_arena, 0);
+  Temp scratch0 = scratch_begin(0, 0);
+  WM_Event_List events = wm_get_events(scratch0.arena, 0);
   for_each_node(WM_Event, event, events.first) {
     handle_window_events(event, &should_quit);
-    handle_input_events(event, &should_quit);
+    handle_file_view_events(event);
+    // handle_input_events(event, &should_quit);
+  }
+  scratch_end(scratch0);
+
+  ///////////////
+  // NOTE: Render
+
+  r_clear(framebuffer, COLOR_BLACK);
+
+  s32 offset_x = 0;
+  s32 offset_y = 0;
+
+  // NOTE: draw header
+  {
+    s32 x0 = offset_x;
+    s32 y0 = offset_y;
+    s32 x1 = framebuffer.w;
+    s32 y1 = font.glyph_h;
+    r_rect(framebuffer, x0, y0, x1, y1, COLOR_BLACK);
+
+    s32 x = x0;
+    s32 y = y0;
+    Vector4 color = normal_from_argb(COLOR_GRAY);
+    r_text(framebuffer, font, state->file_view.name, x, y, color);
+
+    String8 file_info = str8f(frame_arena, "%llu/%llu", state->file_view.cursor_y + 1, state->file_view.lines.count);
+    x = (s32)(framebuffer.w - file_info.len*font.glyph_w);
+    r_text(framebuffer, font, file_info, x, y, color);
+
+    offset_y += 1;
   }
 
+  // NOTE: draw cursor
+  {
+    s32 x0 = (s32)(offset_x + state->file_view.cursor_x - state->file_view.range_x0)*font.glyph_w;
+    s32 y0 = (s32)(offset_y + state->file_view.cursor_y - state->file_view.range_y0)*font.glyph_h;
+    s32 x1 = x0 + font.glyph_w;
+    s32 y1 = y0 + font.glyph_h;
+    r_rect(framebuffer, offset_x*font.glyph_w, y0, framebuffer.w, y1, COLOR_GRAY_DARK);
+    r_rect(framebuffer, x0, y0, x1, y1, COLOR_GREEN_LIGHT);
+  }
+
+
+  // NOTE: draw lines
+  {
+    s32 x = offset_x*font.glyph_w;
+    s32 y = offset_y*font.glyph_h;
+    Vector4 color = normal_from_argb(COLOR_WHITE);
+    u64 item_count = min((state->file_view.range_y1 - state->file_view.range_y0), state->file_view.lines.count);
+    for (u64 idx = 0; idx < item_count; idx += 1) {
+      u64 line_idx = state->file_view.range_y0 + idx;
+      String8 s = str8_substr(state->file_view.lines.data[line_idx], state->file_view.range_x0, state->file_view.range_x1);
+      r_text(framebuffer, font, s, x, y, color);
+      y += font.glyph_h;
+    }
+  }
+
+#if 0
   //
   // NOTE: Update
   //
@@ -550,15 +706,18 @@ frame(void) {
     s32 x1 = framebuffer.w;
     s32 y1 = y0 + font.glyph_h;
     for_each_index(button_idx, button_count) {
-      u64 item_idx = state->item_min_idx + button_idx;
+      u64 item_idx = state->min_item_idx + button_idx;
       File_Search *f = files.data + item_idx;
       UI_Button *b = buttons + button_idx;
-      b->label = str8_prefix(f->name, char_per_w);
+      b->label = str8_prefix(f->name, char_per_w - button_x);
       b->x0 = x0;
       b->y0 = y0;
       b->x1 = x1;
       b->y1 = y1;
-      b->fg0_color = ((f->is_directory) ? COLOR_GRAY_LIGHT : ((f->is_executable) ? COLOR_GREEN_LIGHT : COLOR_WHITE));
+      b->fg0_color = COLOR_WHITE;
+      if (f->is_executable) b->fg0_color = COLOR_GREEN_LIGHT;
+      if (f->is_directory) b->fg0_color = COLOR_GRAY_LIGHT;
+      if (f->is_hidden) b->fg0_color = COLOR_GRAY;
       b->bg0_color = COLOR_BLACK;
       b->fg1_color = COLOR_GREEN_DARK;
       b->bg1_color = COLOR_GRAY_DARK;
@@ -607,8 +766,8 @@ frame(void) {
   {
     String8 text = text_input_get_result(state->input);
     String8 search = str8_skip_last_slash(text);
-    for_each_index(idx, button_count) {
-      UI_Button *b = buttons + idx;
+    for_each_index(button_idx, button_count) {
+      UI_Button *b = buttons + button_idx;
       s32 x = b->x0;
       s32 y = b->y0;
       r_rect(framebuffer, b->x0, b->y0, b->x1, b->y1, (b->is_active) ? b->bg1_color : b->bg0_color);
@@ -634,6 +793,7 @@ frame(void) {
       }
     }
   }
+#endif
 
   // NOTE: draw time info
   if (state->draw_time_info) {
@@ -661,14 +821,57 @@ entry_point(int argc, char **argv) {
 
   wm_init();
   fs_init();
-  pg_init();
   r_init();
-
   r_setup(&(R_Setup_Desc){
     .mask_color = 1,
     .color_mask = 0xffff00ff,
     .method = R_METHOD_COPY,
   });
+
+  Arena *arena = arena_alloc();
+  state = push_array(arena, Program_State, 1);
+  state->static_arena = arena;
+  state->frame_arena = arena_alloc();
+  state->file_arena = arena_alloc();
+
+  {
+    Temp scratch = scratch_begin(0, 0);
+    String8 data_path = path_absolute_dst_from_relative_dst_src(scratch.arena, s("../data"), get_process_info()->binary_path);
+    assert(set_current_path(data_path));
+    state->font = font_load_from_image_file_path(state->static_arena, s("images/pico8_font.bmp"), 4, 6, s(" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~ "));
+    scratch_end(scratch);
+  }
+
+  u32 render_w = 128;
+  u32 render_h = 128;
+
+  u32 window_scale = 5;
+
+  u32 window_w = render_w*window_scale;
+  u32 window_h = render_h*window_scale;
+
+  String8 window_name = s("katharsis");
+
+  state->window = wm_window_open(window_name, window_w, window_h);
+  state->framebuffer = r_texture_alloc(state->static_arena, render_w, render_h);
+
+  s32 char_per_w = state->framebuffer.w/state->font.glyph_w;
+  s32 char_per_h = state->framebuffer.h/state->font.glyph_h;
+
+  file_view_open(s("../src/katharsis_main.c"), char_per_w - 1, char_per_h - 1);
+
+  // {
+  //   Temp scratch = scratch_begin(0, 0);
+  //   String8_List path_list = str8_split_path(scratch.arena, get_process_info()->initial_path);
+  //   String_Join join_param = {.sep = s("/"), .post = s("/")};
+  //   String8 initial_path = str8_list_join(scratch.arena, &path_list, &join_param);
+  //   text_input_attach(&state->input, initial_path);
+  //   scratch_end(scratch);
+  // }
+  //
+  // file_search_path_and_reset_state();
+
+  state->draw_time_info = 1;
 
   f32 target_hz = wm_get_system_info()->default_refresh_rate;
   u64 target_us_per_frame = (u64)(million(1.0f)/target_hz);

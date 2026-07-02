@@ -237,6 +237,7 @@ internal Vector2_S32 wm_window_get_size(WM_Window handle);
 // NOTE: Event Helpers
 
 internal WM_Event *wm_event_list_push(Arena *arena, WM_Event_List *list, WM_Event_Type type);
+internal void      wm_eat_event(WM_Event_List *list, WM_Event *event);
 
 /////////////////////////////////////////
 // NOTE: @per_os_impl Main Initialization

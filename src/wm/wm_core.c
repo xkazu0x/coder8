@@ -36,4 +36,10 @@ wm_event_list_push(Arena *arena, WM_Event_List *list, WM_Event_Type type) {
   return(event);
 }
 
+internal void
+wm_eat_event(WM_Event_List *list, WM_Event *event) {
+  dll_remove(list->first, list->last, event);
+  list->count -= 1;
+}
+
 #endif // WM_CORE_C

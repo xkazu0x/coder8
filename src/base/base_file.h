@@ -6,7 +6,8 @@
 
 typedef u32 File_Property_Flags;
 enum {
-  FILE_PROPERTY_FLAG_IS_DIRECTORY = (1<<0),
+  FILE_PROPERTY_FLAG_IS_HIDDEN    = (1<<0),
+  FILE_PROPERTY_FLAG_IS_DIRECTORY = (1<<1),
 };
 
 typedef u32 File_Flags;
