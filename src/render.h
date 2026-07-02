@@ -12,11 +12,6 @@ struct R_Texture {
   u32 *data;
 };
 
-typedef u32 R_Flags;
-enum {
-  R_FLAG_MASK_COLOR = (1<<0),
-};
-
 typedef enum R_Method {
   R_METHOD_COPY,
   R_METHOD_BLEND,
@@ -24,8 +19,8 @@ typedef enum R_Method {
 
 typedef struct R_Setup_Desc R_Setup_Desc;
 struct R_Setup_Desc {
-  R_Flags flags;
   R_Method method;
+  b32 mask_color;
   u32 color_mask;
 };
 

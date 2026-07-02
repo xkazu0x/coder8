@@ -51,7 +51,7 @@ struct UI_Button {
 ///////////////////
 // NOTE: Text Input
 
-#define TEXT_INPUT_BUFFER_SIZE 32
+#define TEXT_INPUT_BUFFER_SIZE 256
 typedef struct Text_Input Text_Input;
 struct Text_Input {
   u64 cursor;
@@ -72,13 +72,6 @@ text_input_attach(Text_Input *input, String8 s) {
     input->cursor = input->buffer_size;
   }
   return(result);
-}
-
-internal void
-text_input_chop(Text_Input *input, u64 amt) {
-  u64 chop_size = min(input->buffer_size, amt);
-  input->buffer_size -= chop_size;
-  input->cursor -= chop_size;
 }
 
 internal String8
@@ -260,20 +253,25 @@ fs_get_files(void) {
 ////////////////
 // NOTE: Globals
 
-#define MAX_NUM_CHAR 32
+#define MAX_CHAR_PER_W 32
 
 typedef struct Program_State Program_State;
 struct Program_State {
-  Arena     *arena;
-  Font       font;
-  WM_Window  window;
-  R_Texture  framebuffer;
-  Time_Info  time_info;
-  Text_Input input;
+  Arena *arena;
+  Arena *frame_arena;
 
-  u64 button_idx;
-  u64 button_min;
-  u64 button_max;
+  Font font;
+
+  WM_Window window;
+  R_Texture framebuffer;
+
+  Time_Info time_info;
+  b32 draw_time_info;
+
+  Text_Input input;
+  s32 item_min_idx;
+  s32 item_max_idx;
+  u64 curr_item_idx;
 };
 
 global Program_State *state = 0;
@@ -282,14 +280,25 @@ global Program_State *state = 0;
 // NOTE: Program Functions
 
 internal void
-do_file_search_and_reset_button_state(void) {
-  state->button_idx = 0;
-  state->button_min = 0;
-  state->button_max = 19;
+file_search_path_and_reset_state(void) {
   String8 text = text_input_get_result(state->input);
   String8 path = str8_chop_past_last_slash(text);
   String8 search = str8_skip_last_slash(text);
   fs_search_path(search, path);
+
+  s32 char_per_w = state->framebuffer.w/state->font.glyph_w;
+  s32 char_per_h = state->framebuffer.h/state->font.glyph_h;
+
+  s32 cursor_y = (s32)(state->input.cursor/char_per_w);
+  s32 info_y = cursor_y + 1;
+  s32 button_y = info_y + 1;
+
+  s32 button_per_h = char_per_h - button_y;
+
+  state->item_min_idx = 0;
+  state->item_max_idx = min(button_per_h, (s32)fs_state->files.count);
+
+  state->curr_item_idx = 0;
 }
 
 internal void
@@ -297,6 +306,7 @@ pg_init(void) {
   Arena *arena = arena_alloc();
   state = push_array(arena, Program_State, 1);
   state->arena = arena;
+  state->frame_arena = arena_alloc();
 
   {
     Temp scratch = scratch_begin(0, 0);
@@ -329,7 +339,7 @@ pg_init(void) {
     scratch_end(scratch);
   }
 
-  do_file_search_and_reset_button_state();
+  file_search_path_and_reset_state();
 }
 
 internal void
@@ -388,21 +398,21 @@ handle_input_events(WM_Event *event, b32 *should_quit) {
         }
 
         if (event->key == WM_KEY_N) {
-          if (state->button_idx < fs_state->files.count - 1) {
-            state->button_idx += 1;
-            if (state->button_idx == state->button_max) {
-              state->button_min += 1;
-              state->button_max += 1;
+          if (state->curr_item_idx < fs_state->files.count - 1) {
+            state->curr_item_idx += 1;
+            if (state->curr_item_idx == state->item_max_idx) {
+              state->item_min_idx += 1;
+              state->item_max_idx += 1;
             }
           }
         }
 
         if (event->key == WM_KEY_P) {
-          if (state->button_idx > 0) {
-            state->button_idx -= 1;
-            if (state->button_idx < state->button_min) {
-              state->button_min -= 1;
-              state->button_max -= 1;
+          if (state->curr_item_idx > 0) {
+            state->curr_item_idx -= 1;
+            if (state->curr_item_idx < state->item_min_idx) {
+              state->item_min_idx -= 1;
+              state->item_max_idx -= 1;
             }
           }
         }
@@ -437,15 +447,19 @@ handle_input_events(WM_Event *event, b32 *should_quit) {
 
         if (!event->is_repeat && event->key == WM_KEY_TAB) {
           if (fs_state->files.count > 0) {
+            String8 name = fs_state->files.data[state->curr_item_idx].name;
             String8 text = text_input_get_result(*input);
             String8 search = str8_skip_last_slash(text);
-            String8 file_name = fs_state->files.data[state->button_idx].name;
-            text_input_chop(input, search.len);
-            if (text_input_attach(input, file_name)) {
+            input->buffer_size -= search.len;
+            input->cursor -= search.len;
+            if (text_input_attach(input, name)) {
               do_search = 1;
             }
           }
         }
+      }
+      if (!event->is_repeat && event->key == WM_KEY_F5) {
+        state->draw_time_info = !state->draw_time_info;
       }
     } break;
 
@@ -464,7 +478,7 @@ handle_input_events(WM_Event *event, b32 *should_quit) {
   }
 
   if (do_search) {
-    do_file_search_and_reset_button_state();
+    file_search_path_and_reset_state();
   }
 }
 
@@ -474,21 +488,18 @@ handle_input_events(WM_Event *event, b32 *should_quit) {
 internal b32
 frame(void) {
   b32 should_quit = 0;
-  Temp scratch = scratch_begin(0, 0);
 
-  Font font = state->font;
-  Text_Input input = state->input;
+  Arena *frame_arena = state->frame_arena;
+  arena_clear(state->frame_arena);
+
   R_Texture framebuffer = state->framebuffer;
-
-  String8 input_text = text_input_get_result(input);
-  String8 input_path = str8_chop_past_last_slash(input_text);
-  String8 input_search = str8_skip_last_slash(input_text);
+  Font font = state->font;
 
   //
   // NOTE: Handle Events
   //
 
-  WM_Event_List events = wm_get_events(scratch.arena, 0);
+  WM_Event_List events = wm_get_events(frame_arena, 0);
   for_each_node(WM_Event, event, events.first) {
     handle_window_events(event, &should_quit);
     handle_input_events(event, &should_quit);
@@ -498,20 +509,51 @@ frame(void) {
   // NOTE: Update
   //
 
-  // NOTE: construct ui buttons
+  s32 char_per_w = state->framebuffer.w/font.glyph_w;
+  s32 char_per_h = state->framebuffer.h/font.glyph_h;
+
+  s32 cursor_x = (s32)(state->input.cursor%char_per_w);
+  s32 cursor_y = (s32)(state->input.cursor/char_per_w);
+
+  s32 input_x = 0;
+  s32 input_y = 0;
+
+  s32 info_x = 0;
+  s32 info_y = cursor_y + 1;
+
+  s32 button_x = 0;
+  s32 button_y = info_y + 1;
+
+  s32 button_per_h = char_per_h - button_y;
   File_Search_Array files = fs_get_files();
-  u64 button_count = min((state->button_max - state->button_min), files.count);
-  UI_Button *buttons = push_array(scratch.arena, UI_Button, button_count);
+
+  // NOTE: construct lines from text input
+  String8_List lines = {0};
   {
-    s32 x0 = 0;
-    s32 y0 = font.glyph_h*2;
+    u8 *ptr = state->input.buffer;
+    u8 *opl = ptr + state->input.buffer_size;
+    for (; ptr < opl;) {
+      u64 size_left = opl - ptr;
+      u64 len = min(char_per_w, size_left);
+      String8 line = str8_make(ptr, len);
+      str8_list_push(frame_arena, &lines, line);
+      ptr += len;
+    }
+  }
+
+  // NOTE: construct buttons
+  u64 button_count = min(button_per_h, files.count);
+  UI_Button *buttons = push_array(frame_arena, UI_Button, button_count);
+  {
+    s32 x0 = button_x*font.glyph_w;
+    s32 y0 = button_y*font.glyph_h;
     s32 x1 = framebuffer.w;
     s32 y1 = y0 + font.glyph_h;
-    for_each_index(idx, button_count) {
-      u64 button_idx = state->button_min + idx;
-      File_Search *f = files.data + button_idx;
-      UI_Button   *b = buttons + idx;
-      b->label = str8_prefix(f->name, MAX_NUM_CHAR);
+    for_each_index(button_idx, button_count) {
+      u64 item_idx = state->item_min_idx + button_idx;
+      File_Search *f = files.data + item_idx;
+      UI_Button *b = buttons + button_idx;
+      b->label = str8_prefix(f->name, char_per_w);
       b->x0 = x0;
       b->y0 = y0;
       b->x1 = x1;
@@ -520,7 +562,7 @@ frame(void) {
       b->bg0_color = COLOR_BLACK;
       b->fg1_color = COLOR_GREEN_DARK;
       b->bg1_color = COLOR_GRAY_DARK;
-      b->is_active = (button_idx == state->button_idx);
+      b->is_active = (item_idx == state->curr_item_idx);
       y0 += font.glyph_h;
       y1 = y0 + font.glyph_h;
     }
@@ -532,83 +574,76 @@ frame(void) {
 
   r_clear(framebuffer, COLOR_BLACK);
 
-  // NOTE: draw input cursor
+  // NOTE: draw cursor
   {
-    s32 x0 = (s32)(font.glyph_w*input.cursor);
-    s32 y0 = 0;
+    s32 x0 = cursor_x*font.glyph_w;
+    s32 y0 = cursor_y*font.glyph_h;
     s32 x1 = x0 + font.glyph_w;
     s32 y1 = y0 + font.glyph_h;
     r_rect(framebuffer, x0, y0, x1, y1, COLOR_GREEN_LIGHT);
   }
 
-  // NOTE: draw input result
+  // NOTE: draw input
   {
-    s32 x = 0;
-    s32 y = 0;
-    r_text(framebuffer, font, input_path, x, y, normal_from_argb(COLOR_GRAY_LIGHT));
-    x += (s32)(font.glyph_w*input_path.len);
-    r_text(framebuffer, font, input_search, x, y, normal_from_argb(COLOR_GREEN_DARK));
+    s32 x = input_x*font.glyph_w;
+    s32 y = input_y*font.glyph_h;
+    Vector4 color = normal_from_argb(COLOR_GRAY_LIGHT);
+    for_each_node(String8_Node, n, lines.first) {
+      r_text(framebuffer, font, n->string, x, y, color);
+      y += font.glyph_h;
+    }
   }
 
-  // NOTE: draw result count
+  // NOTE: draw items info
   {
-    s32 x = 0;
-    s32 y = font.glyph_h;
-    String8 label_text = s("results: ");
-    String8 count_text = str8f(scratch.arena, "%llu/%llu", files.count, fs_state->total_file_count);
-    String8 index_text = str8f(scratch.arena, " %d", state->button_idx);
+    s32 x = info_x*font.glyph_w;
+    s32 y = info_y*font.glyph_h;
     Vector4 color = normal_from_argb(COLOR_GRAY);
-    r_text(framebuffer, font, label_text, x, y, color);
-    x += (s32)(label_text.len*font.glyph_w);
-    r_text(framebuffer, font, count_text, x, y, color);
-    x += (s32)(count_text.len*font.glyph_w);
-    r_text(framebuffer, font, index_text, x, y, color);
+    String8 text = str8f(state->frame_arena, "items: %llu/%llu %d", files.count, fs_state->total_file_count, state->curr_item_idx);
+    r_text(framebuffer, font, text, x, y, color);
   }
 
   // NOTE: draw buttons
-  for_each_index(idx, button_count) {
-    UI_Button *b = buttons + idx;
-
-    // NOTE: draw bg/fg
-    r_rect(framebuffer, b->x0, b->y0, b->x1, b->y1, (b->is_active) ? b->bg1_color : b->bg0_color);
-    r_text(framebuffer, font, b->label, b->x0, b->y0, normal_from_argb(b->fg0_color));
-
-    // NOTE: draw fg highlight
-    s32 x = b->x0;
-    s32 y = b->y0;
-    Vector4 color = normal_from_argb(b->fg1_color);
-    u8 *a_ptr = input_search.str;
-    u8 *a_opl = a_ptr + input_search.len;
-    u8 *b_ptr = b->label.str;
-    u8 *b_opl = b_ptr + b->label.len;
-    for (; a_ptr < a_opl; a_ptr += 1) {
-      u8 c = *a_ptr;
-      for (; b_ptr < b_opl;) {
-        b32 is_match = 0;
-        if (c == *b_ptr++) {
-          r_char(framebuffer, font, c, x, y, color);
-          is_match = 1;
-        }
-        x += font.glyph_w;
-        if (is_match) {
-          break;
+  {
+    String8 text = text_input_get_result(state->input);
+    String8 search = str8_skip_last_slash(text);
+    for_each_index(idx, button_count) {
+      UI_Button *b = buttons + idx;
+      s32 x = b->x0;
+      s32 y = b->y0;
+      r_rect(framebuffer, b->x0, b->y0, b->x1, b->y1, (b->is_active) ? b->bg1_color : b->bg0_color);
+      r_text(framebuffer, font, b->label, x, y, normal_from_argb(b->fg0_color));
+      Vector4 color = normal_from_argb(b->fg1_color);
+      u8 *a_ptr = search.str;
+      u8 *a_opl = a_ptr + search.len;
+      u8 *b_ptr = b->label.str;
+      u8 *b_opl = b_ptr + b->label.len;
+      for (; a_ptr < a_opl; a_ptr += 1) {
+        u8 c = *a_ptr;
+        for (; b_ptr < b_opl;) {
+          b32 is_match = 0;
+          if (c == *b_ptr++) {
+            r_char(framebuffer, font, c, x, y, color);
+            is_match = 1;
+          }
+          x += font.glyph_w;
+          if (is_match) {
+            break;
+          }
         }
       }
     }
   }
 
   // NOTE: draw time info
-  {
+  if (state->draw_time_info) {
     Time_Info info = state->time_info;
     Vector4 color = normal_from_argb(COLOR_GREEN_LIGHT);
-
-    String8 text0 = str8f(scratch.arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_us_per_frame), us_to_ms(info.last_us_per_frame));
-    String8 text1 = str8f(scratch.arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_raw_us_per_frame), us_to_ms(info.last_raw_us_per_frame));
-
+    String8 text0 = str8f(frame_arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_us_per_frame), us_to_ms(info.last_us_per_frame));
+    String8 text1 = str8f(frame_arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_raw_us_per_frame), us_to_ms(info.last_raw_us_per_frame));
     s32 x = framebuffer.w - (s32)text0.len*font.glyph_w;
     s32 y = framebuffer.h - 2*font.glyph_h;
     r_text(framebuffer, font, text0, x, y, color);
-
     x = framebuffer.w - (s32)text1.len*font.glyph_w;
     y = framebuffer.h - font.glyph_h;
     r_text(framebuffer, font, text1, x, y, color);
@@ -617,7 +652,6 @@ frame(void) {
   // NOTE: present
   r_window_blit(state->window, framebuffer);
 
-  scratch_end(scratch);
   return(should_quit);
 }
 
@@ -631,9 +665,9 @@ entry_point(int argc, char **argv) {
   r_init();
 
   r_setup(&(R_Setup_Desc){
-    .flags = R_FLAG_MASK_COLOR,
-    .method = R_METHOD_COPY,
+    .mask_color = 1,
     .color_mask = 0xffff00ff,
+    .method = R_METHOD_COPY,
   });
 
   f32 target_hz = wm_get_system_info()->default_refresh_rate;

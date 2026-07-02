@@ -93,7 +93,7 @@ r_init(void) {
 internal void
 r_setup(R_Setup_Desc *desc) {
   r_state->method = desc->method;
-  r_state->mask_color = (desc->flags & R_FLAG_MASK_COLOR);
+  r_state->mask_color = desc->mask_color;
   r_state->color_mask = desc->color_mask;
 }
 
