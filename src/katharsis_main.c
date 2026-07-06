@@ -134,9 +134,28 @@ struct File_View {
 };
 
 typedef enum Program_Mode {
+  PROGRAM_MODE_TEXT_EDITOR,
   PROGRAM_MODE_FILE_SEARCH,
   PROGRAM_MODE_FILE_VIEW,
 } Program_Mode;
+
+typedef struct Line Line;
+struct Line {
+  Line *next;
+  Line *prev;
+  u64 res_size;
+  u64 cmt_size;
+  u64 cmt;
+  u64 size;
+  u8 *data;
+};
+
+typedef struct Line_List Line_List;
+struct Line_List {
+  Line *first;
+  Line *last;
+  u64 count;
+};
 
 typedef struct Program_State Program_State;
 struct Program_State {
@@ -161,10 +180,31 @@ struct Program_State {
   Arena *search_arena;
   File_Search_Array search_files;
   u64 total_search_file_count;
-
   s32 search_file_range0;
   s32 search_file_range1;
   u64 search_file_active_idx;
+
+  String8 file_name;
+
+  Arena *line_arena;
+  Line *first_free_line;
+  Line *curr_line;
+  Line_List lines;
+
+  s32 cursor_x;
+  s32 cursor_y;
+  s32 pinned_x;
+
+  s32 char_per_w;
+  s32 char_per_h;
+
+  s32 offset_x;
+  s32 offset_y;
+
+  s32 range_x0;
+  s32 range_y0;
+  s32 range_x1;
+  s32 range_y1;
 };
 
 ////////////////
@@ -174,6 +214,41 @@ global Program_State *state = 0;
 
 //////////////////
 // NOTE: Functions
+
+internal Line *
+line_alloc(void) {
+  Line *line = state->first_free_line;
+  if (state->first_free_line) {
+    sll_stack_pop(state->first_free_line);
+  } else {
+    line = push_array(state->line_arena, Line, 1);
+    line->res_size = GB(1);
+    line->cmt_size = get_system_info()->page_size;
+    line->data = memory_reserve(line->res_size);
+  }
+  u8 *cmt_ptr = line->data + line->cmt;
+  memory_commit(cmt_ptr, line->cmt_size);
+  line->cmt = line->cmt_size;
+  return(line);
+}
+
+internal Line *
+line_add(Line *position) {
+  Line *line = line_alloc();
+  dll_insert(state->lines.first, state->lines.last, position, line);
+  state->lines.count += 1;
+  return(line);
+}
+
+internal void
+line_remove(Line *line) {
+  memory_decommit(line->data, line->cmt);
+  line->cmt = 0;
+  line->size = 0;
+  dll_remove(state->lines.first, state->lines.last, line);
+  sll_stack_push(state->first_free_line, line);
+  state->lines.count -= 1;
+}
 
 // NOTE: file view
 internal void
@@ -822,6 +897,29 @@ time_info_draw(void) {
 /////////////////////
 // NOTE: Entry Points
 
+internal void
+line_insert_char(Line *line, u8 c) {
+  if (line->cmt < line->res_size) {
+    if (line->size > line->cmt) {
+      u8 *cmt_ptr = line->data + line->cmt;
+      memory_commit(cmt_ptr, line->cmt_size);
+      line->cmt += line->cmt_size;
+    }
+    u64 amt = line->size - state->cursor_x;
+    u8 *src = line->data + state->cursor_x;
+    u8 *dst = src + 1;
+    memory_copy(dst, src, amt);
+    line->data[state->cursor_x] = c;
+    line->size += 1;
+    state->cursor_x += 1;
+    state->pinned_x = state->cursor_x;
+    if (state->cursor_x == state->range_x1) {
+      state->range_x0 += 1;
+      state->range_x1 += 1;
+    }
+  }
+}
+
 internal b32
 frame(void) {
   b32 should_quit = 0;
@@ -835,9 +933,160 @@ frame(void) {
   for_each_node(WM_Event, event, events.first) {
     handle_window_events(event, &should_quit);
     handle_general_events(event);
+
     switch (state->mode) {
       case PROGRAM_MODE_FILE_SEARCH: {handle_file_search_events(event);} break;
       case PROGRAM_MODE_FILE_VIEW: {handle_file_view_events(event);} break;
+    }
+
+    switch (event->type) {
+      case WM_EVENT_TYPE_PRESS: {
+        if (event->key == WM_KEY_RETURN) {
+          state->curr_line = line_add(state->curr_line);
+          state->cursor_x = 0;
+          state->pinned_x = state->cursor_x;
+          state->range_x0 = 0;
+          state->range_x1 = state->char_per_w - state->offset_x;
+          state->cursor_y += 1;
+          if (state->cursor_y == state->range_y1) {
+            state->range_y0 += 1;
+            state->range_y1 += 1;
+          }
+        }
+
+        if (event->key == WM_KEY_BACKSPACE) {
+          Line *line = state->curr_line;
+          if (line->size > 0) {
+            if (state->cursor_x > 0) {
+              // TODO: decommit
+              u64 amt = line->size - state->cursor_x;
+              u8 *src = line->data + state->cursor_x;
+              u8 *dst = src - 1;
+              memory_copy(dst, src, amt);
+              line->size -= 1;
+              state->cursor_x -= 1;
+              state->pinned_x = state->cursor_x;
+              if (state->cursor_x < state->range_x0) {
+                state->range_x0 -= 1;
+                state->range_x1 -= 1;
+              }
+
+            }
+          } else {
+            if (line != state->lines.first) {
+              Line *prev_line = line->prev;
+              line_remove(line);
+              state->curr_line = prev_line;
+              state->cursor_x = (s32)state->curr_line->size;
+              state->pinned_x = state->cursor_x;
+              state->cursor_y -= 1;
+              if (state->cursor_y < state->range_y0) {
+                state->range_y0 -= 1;
+                state->range_y1 -= 1;
+              }
+            }
+          }
+        }
+
+        if (event->key == WM_KEY_TAB) {
+          u64 space_count = 1 + (state->cursor_x % 2);
+          for (u64 i = 0; i < space_count; i += 1) {
+            line_insert_char(state->curr_line, ' ');
+          }
+        }
+
+        if (event->key == WM_KEY_LEFT) {
+          if (state->cursor_x > 0) {
+            state->cursor_x -= 1;
+            state->pinned_x = state->cursor_x;
+            if (state->cursor_x < state->range_x0) {
+              state->range_x0 -= 1;
+              state->range_x1 -= 1;
+            }
+          }
+        }
+        if (event->key == WM_KEY_RIGHT) {
+          Line *line = state->curr_line;
+          if (state->cursor_x < line->size) {
+            state->cursor_x += 1;
+            state->pinned_x = state->cursor_x;
+            if (state->cursor_x == state->range_x1) {
+              state->range_x0 += 1;
+              state->range_x1 += 1;
+            }
+          }
+        }
+
+        if (event->key == WM_KEY_UP) {
+          Line *prev_line = state->curr_line->prev;
+          if (prev_line != 0) {
+            state->curr_line = prev_line;
+            state->cursor_y -= 1;
+            if (state->cursor_y < state->range_y0) {
+              state->range_y0 -= 1;
+              state->range_y1 -= 1;
+            }
+
+            Line *line = state->curr_line;
+            if (state->pinned_x > line->size) {
+              state->cursor_x = (s32)line->size;
+              if (state->cursor_x < state->range_x0) {
+                s32 amt = state->range_x0 - state->cursor_x;
+                state->range_x0 -= amt;
+                state->range_x1 -= amt;
+              }
+            } else {
+              state->cursor_x = state->pinned_x;
+            }
+          }
+        }
+        if (event->key == WM_KEY_DOWN) {
+          Line *next_line = state->curr_line->next;
+          if (next_line != 0) {
+            state->curr_line = next_line;
+            state->cursor_y += 1;
+            if (state->cursor_y == state->range_y1) {
+              state->range_y0 += 1;
+              state->range_y1 += 1;
+            }
+
+            Line *line = state->curr_line;
+            if (state->pinned_x > line->size) {
+              state->cursor_x = (s32)line->size;
+              if (state->cursor_x < state->range_x0) {
+                s32 amt = state->range_x0 - state->cursor_x;
+                state->range_x0 -= amt;
+                state->range_x1 -= amt;
+              }
+            } else {
+              state->cursor_x = state->pinned_x;
+            }
+          }
+        }
+      } break;
+
+      case WM_EVENT_TYPE_TEXT_INPUT: {
+        Line *line = state->curr_line;
+        if (line->cmt < line->res_size) {
+          if (line->size > line->cmt) {
+            u8 *cmt_ptr = line->data + line->cmt;
+            memory_commit(cmt_ptr, line->cmt_size);
+            line->cmt += line->cmt_size;
+          }
+          u64 amt = line->size - state->cursor_x;
+          u8 *src = line->data + state->cursor_x;
+          u8 *dst = src + 1;
+          memory_copy(dst, src, amt);
+          line->data[state->cursor_x] = correct_slash_from_char((u8)event->character);
+          line->size += 1;
+          state->cursor_x += 1;
+          state->pinned_x = state->cursor_x;
+          if (state->cursor_x == state->range_x1) {
+            state->range_x0 += 1;
+            state->range_x1 += 1;
+          }
+        }
+      } break;
     }
   }
   scratch_end(scratch0);
@@ -848,6 +1097,57 @@ frame(void) {
   switch (state->mode) {
     case PROGRAM_MODE_FILE_SEARCH: {file_search_frame();} break;
     case PROGRAM_MODE_FILE_VIEW: {file_view_frame();} break;
+  }
+
+  R_Texture framebuffer = state->framebuffer;
+  Font font = state->font;
+
+  r_clear(framebuffer, COLOR_BLACK);
+
+  { // NOTE: lines
+    s32 x = state->offset_x*font.glyph_w;
+    s32 y = (state->offset_y - state->range_y0)*font.glyph_h;
+    Vector4 color = normal_from_argb(COLOR_WHITE);
+    for_each_node(Line, line, state->lines.first) {
+      if (line == state->curr_line) {
+        { // NOTE: line highlight
+          s32 x0 = x;
+          s32 y0 = y;
+          s32 x1 = framebuffer.w;
+          s32 y1 = y0 + font.glyph_h;
+          r_rect(framebuffer, x0, y0, x1, y1, COLOR_GRAY_DARK);
+        }
+        { // NOTE: cursor
+          s32 x0 = x + (state->cursor_x - state->range_x0)*font.glyph_w;
+          s32 y0 = y;
+          s32 x1 = x0 + font.glyph_w;
+          s32 y1 = y0 + font.glyph_h;
+          r_rect(framebuffer, x0, y0, x1, y1, COLOR_GREEN_LIGHT);
+        }
+      }
+      // NOTE: line data
+      String8 data = str8_make(line->data, line->size);
+      String8 text = str8_substr(data, state->range_x0, state->range_x1);
+      r_text(framebuffer, font, text, x, y, color);
+      y += font.glyph_h;
+    }
+  }
+
+  { // NOTE: header
+    s32 x = 0;
+    s32 y = 0;
+    {
+      s32 x0 = x;
+      s32 y0 = y;
+      s32 x1 = framebuffer.w;
+      s32 y1 = font.glyph_h;
+      r_rect(framebuffer, x0, y0, x1, y1, COLOR_BLACK);
+    }
+    Vector4 fg_color = normal_from_argb(COLOR_GRAY);
+    r_text(framebuffer, font, state->file_name, x, y, fg_color);
+    String8 cursor_info = str8f(state->frame_arena, "%d:%d", state->cursor_x, state->cursor_y);
+    x = framebuffer.w - (s32)cursor_info.len*font.glyph_w;
+    r_text(framebuffer, font, cursor_info, x, y, fg_color);
   }
 
   if (state->draw_time_info) time_info_draw();
@@ -903,6 +1203,24 @@ entry_point(int argc, char **argv) {
   state->draw_time_info = 1;
 
   search_path_for_files_and_reset_state();
+
+  {
+    state->file_name = s("scratch");
+
+    state->line_arena = arena_alloc();
+    state->curr_line = line_add(state->curr_line);
+
+    state->char_per_w = state->framebuffer.w/state->font.glyph_w;
+    state->char_per_h = state->framebuffer.h/state->font.glyph_h;
+
+    state->offset_x = 0;
+    state->offset_y = 1;
+
+    state->range_x0 = 0;
+    state->range_y0 = 0;
+    state->range_x1 = state->char_per_w - state->offset_x;
+    state->range_y1 = state->char_per_h - state->offset_y;
+  }
 
   f32 target_hz = wm_get_system_info()->default_refresh_rate;
   u64 target_us_per_frame = (u64)(million(1.0f)/target_hz);
