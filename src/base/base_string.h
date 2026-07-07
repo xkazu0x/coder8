@@ -6,20 +6,20 @@
 
 typedef struct String8 String8;
 struct String8 {
-  u8 *str;
-  u64 len;
+  u8 *data;
+  u64 size;
 };
 
 typedef struct String16 String16;
 struct String16 {
-  u16 *str;
-  u64 len;
+  u16 *data;
+  u64 size;
 };
 
 typedef struct String32 String32;
 struct String32 {
-  u32 *str;
-  u64 len;
+  u32 *data;
+  u64 size;
 };
 
 //////////////////////////////////
@@ -35,15 +35,15 @@ typedef struct String8_List String8_List;
 struct String8_List {
   String8_Node *first;
   String8_Node *last;
-  u64 node_count;
-  u64 byte_count;
+  u64 count;
+  u64 total_size;
 };
 
 typedef struct String8_Array String8_Array;
 struct String8_Array {
   String8 *data;
   u64 count;
-  u64 byte_count;
+  u64 total_size;
 };
 
 /////////////////////////////////////////
@@ -111,11 +111,11 @@ internal u64 cstr32_len(u32 *cstr);
 
 #define str8_lit(s) str8_make((u8 *)(s), sizeof(s) - 1)
 #define str8_lit_comp(s) {(u8 *)(s), sizeof(s) - 1}
-#define str8_varg(s) (int)((s).len), ((s).str)
+#define str8_varg(s) (int)((s).size), ((s).data)
 
-internal String8  str8_make(u8 *str, u64 len);
-internal String16 str16_make(u16 *str, u64 len);
-internal String32 str32_make(u32 *str, u64 len);
+internal String8  str8_make(u8 *data, u64 size);
+internal String16 str16_make(u16 *data, u64 size);
+internal String32 str32_make(u32 *data, u64 size);
 
 internal String8  str8_range(u8 *first, u8 *one_past_last);
 internal String16 str16_range(u16 *first, u16 *one_past_last);
@@ -132,7 +132,7 @@ internal String32 str32_cstr(u32 *cstr);
 #define str8_match_cstr(a_cstr, b) str8_match(str8_cstr(a_cstr), (b))
 internal b32 str8_match(String8 a, String8 b);
 internal u64 str8_find_first(String8 s, u8 c);
-#define str8_ends_with(s, end) str8_match(str8_postfix((s), (end).len), (end))
+#define str8_ends_with(s, end) str8_match(str8_postfix((s), (end).size), (end))
 
 ///////////////////////
 // NOTE: String Slicing
@@ -140,8 +140,8 @@ internal u64 str8_find_first(String8 s, u8 c);
 internal String8 str8_substr(String8 s, u64 min, u64 max);
 internal String8 str8_skip(String8 s, u64 amt);
 internal String8 str8_chop(String8 s, u64 amt);
-internal String8 str8_prefix(String8 s, u64 len);
-internal String8 str8_postfix(String8 s, u64 len);
+internal String8 str8_prefix(String8 s, u64 size);
+internal String8 str8_postfix(String8 s, u64 size);
 
 ////////////////////////////////////
 // NOTE: String Formatting & Copying
@@ -197,10 +197,10 @@ internal String8 path_absolute_dst_from_relative_dst_src(Arena *arena, String8 d
 /////////////////////////////////////////
 // NOTE: UTF-8 & UTF-16 Decoding/Encoding
 
-internal Unicode_Decode utf8_decode(u8 *str, u64 max);
-internal Unicode_Decode utf16_decode(u16 *str, u64 max);
-internal u32 utf8_encode(u8 *str, u32 codepoint);
-internal u32 utf16_encode(u16 *str, u32 codepoint);
+internal Unicode_Decode utf8_decode(u8 *data, u64 max);
+internal Unicode_Decode utf16_decode(u16 *data, u64 max);
+internal u32 utf8_encode(u8 *data, u32 codepoint);
+internal u32 utf16_encode(u16 *data, u32 codepoint);
 
 ///////////////////////////////////
 // NOTE: Unicode String Conversions

@@ -163,12 +163,12 @@ str32_cstr(u32 *cstr) {
 internal b32
 str8_match(String8 a, String8 b) {
   b32 result = 0;
-  if (a.len == b.len) {
+  if (a.size == b.size) {
     result = 1;
-    u64 len = min(a.len, b.len);
-    for (u64 i = 0; i < len; i += 1) {
-      u8 at = a.str[i];
-      u8 bt = b.str[i];
+    u64 size = min(a.size, b.size);
+    for (u64 i = 0; i < size; i += 1) {
+      u8 at = a.data[i];
+      u8 bt = b.data[i];
       if (at != bt) {
         result = 0;
         break;
@@ -181,11 +181,11 @@ str8_match(String8 a, String8 b) {
 internal u64
 str8_find_first(String8 s, u8 c) {
   u64 result = 0;
-  u8 *ptr = s.str;
-  u8 *opl = ptr + s.len;
+  u8 *ptr = s.data;
+  u8 *opl = ptr + s.size;
   for (; ptr < opl; ptr += 1) {
     if (*ptr == c) {
-      result = ptr - s.str;
+      result = ptr - s.data;
       break;
     }
   }
@@ -197,40 +197,40 @@ str8_find_first(String8 s, u8 c) {
 
 internal String8
 str8_substr(String8 s, u64 min, u64 max) {
-  min = clamp_top(min, s.len);
-  max = clamp_top(max, s.len);
-  s.str += min;
-  s.len = max - min;
+  min = clamp_top(min, s.size);
+  max = clamp_top(max, s.size);
+  s.data += min;
+  s.size = max - min;
   return(s);
 }
 
 internal String8
 str8_skip(String8 s, u64 amt) {
-  amt = clamp_top(amt, s.len);
-  s.str += amt;
-  s.len -= amt;
+  amt = clamp_top(amt, s.size);
+  s.data += amt;
+  s.size -= amt;
   return(s);
 }
 
 internal String8
 str8_chop(String8 s, u64 amt) {
-  amt = clamp_top(amt, s.len);
-  s.len -= amt;
+  amt = clamp_top(amt, s.size);
+  s.size -= amt;
   return(s);
 }
 
 internal String8
-str8_prefix(String8 s, u64 len) {
-  len = clamp_top(len, s.len);
-  s.len = len;
+str8_prefix(String8 s, u64 size) {
+  size = clamp_top(size, s.size);
+  s.size = size;
   return(s);
 }
 
 internal String8
-str8_postfix(String8 s, u64 len) {
-  len = clamp_top(len, s.len);
-  s.str += s.len - len;
-  s.len = len;
+str8_postfix(String8 s, u64 size) {
+  size = clamp_top(size, s.size);
+  s.data += s.size - size;
+  s.size = size;
   return(s);
 }
 
@@ -240,21 +240,21 @@ str8_postfix(String8 s, u64 len) {
 internal String8
 str8_cat(Arena *arena, String8 a, String8 b) {
   String8 result = {0};
-  result.len = a.len + b.len,
-  result.str = push_array_no_zero(arena, u8, result.len + 1);
-  memory_copy(result.str, a.str, a.len);
-  memory_copy(result.str + a.len, b.str, b.len);
-  result.str[result.len] = 0;
+  result.size = a.size + b.size,
+  result.data = push_array_no_zero(arena, u8, result.size + 1);
+  memory_copy(result.data, a.data, a.size);
+  memory_copy(result.data + a.size, b.data, b.size);
+  result.data[result.size] = 0;
   return(result);
 }
 
 internal String8
 str8_copy(Arena *arena, String8 s) {
   String8 result = {0};
-  result.len = s.len;
-  result.str = push_array_no_zero(arena, u8, result.len + 1);
-  memory_copy(result.str, s.str, s.len);
-  result.str[result.len] = 0;
+  result.size = s.size;
+  result.data = push_array_no_zero(arena, u8, result.size + 1);
+  memory_copy(result.data, s.data, s.size);
+  result.data[result.size] = 0;
   return(result);
 }
 
@@ -264,9 +264,9 @@ str8fv(Arena *arena, char *fmt, va_list args) {
   va_copy(args_copy, args);
   u32 bytes = vsnprintf(0, 0, fmt, args) + 1;
   String8 result = {0};
-  result.str = push_array_no_zero(arena, u8, bytes);
-  result.len = vsnprintf((char *)result.str, bytes, fmt, args_copy);
-  result.str[result.len] = 0;
+  result.data = push_array_no_zero(arena, u8, bytes);
+  result.size = vsnprintf((char *)result.data, bytes, fmt, args_copy);
+  result.data[result.size] = 0;
   va_end(args_copy);
   return(result);
 }
@@ -286,8 +286,8 @@ str8f(Arena *arena, char *fmt, ...) {
 internal String8_Node *
 str8_list_push_node(String8_List *list, String8_Node *node) {
   sll_queue_push(list->first, list->last, node);
-  list->node_count += 1;
-  list->byte_count += node->string.len;
+  list->count += 1;
+  list->total_size += node->string.size;
   return(node);
 }
 
@@ -333,10 +333,10 @@ str8_list_copy(Arena *arena, String8_List *list) {
 
 internal void
 str8_list_concat_in_place(String8_List *list, String8_List *to_push) {
-  if (to_push->node_count != 0) {
+  if (to_push->count != 0) {
     if (list->last) {
-      list->node_count += to_push->node_count;
-      list->byte_count += to_push->byte_count;
+      list->count += to_push->count;
+      list->total_size += to_push->total_size;
       list->last->next = to_push->first;
       list->last = to_push->last;
     } else {
@@ -358,8 +358,8 @@ str8_array_zero(void) {
 internal String8_Array
 str8_array_from_list(Arena *arena, String8_List *list) {
   String8_Array result = {0};
-  result.count = list->node_count;
-  result.byte_count = list->byte_count;
+  result.count = list->count;
+  result.total_size = list->total_size;
   result.data = push_array(arena, String8, result.count);
   u64 idx = 0;
   for (String8_Node *n = list->first; n != 0; n = n->next, idx += 1) {
@@ -375,8 +375,8 @@ internal String8_List
 str8_split(Arena *arena, String8 s, u8 *split_chars, u64 num_split_chars, String_Split_Flags flags) {
   String8_List list = {0};
   b32 keep_empties = (flags & STRING_SPLIT_FLAG_KEEP_EMPTIES);
-  u8 *ptr = s.str;
-  u8 *opl = ptr + s.len;
+  u8 *ptr = s.data;
+  u8 *opl = ptr + s.size;
   for (;ptr < opl;) {
     u8 *first = ptr;
     for (;ptr < opl; ptr += 1) {
@@ -393,7 +393,7 @@ str8_split(Arena *arena, String8 s, u8 *split_chars, u64 num_split_chars, String
       }
     }
     String8 string = str8_range(first, ptr);
-    if (keep_empties || string.len > 0) {
+    if (keep_empties || string.size > 0) {
       str8_list_push(arena, &list, string);
     }
     ptr += 1;
@@ -403,7 +403,7 @@ str8_split(Arena *arena, String8 s, u8 *split_chars, u64 num_split_chars, String
 
 internal String8_List
 str8_split_by_string_of_chars(Arena *arena, String8 s, String8 split_chars, String_Split_Flags flags) {
-  String8_List result = str8_split(arena, s, split_chars.str, split_chars.len, flags);
+  String8_List result = str8_split(arena, s, split_chars.data, split_chars.size, flags);
   return(result);
 }
 
@@ -415,26 +415,26 @@ str8_list_join(Arena *arena, String8_List *list, String_Join *optional_params) {
   }
 
   u64 sep_count = 0;
-  if (list->node_count > 0) {
-    sep_count = list->node_count - 1;
+  if (list->count > 0) {
+    sep_count = list->count - 1;
   }
 
   String8 result = {0};
-  result.len = list->byte_count + join.pre.len + sep_count*join.sep.len + join.post.len;
-  u8 *ptr = result.str = push_array_no_zero(arena, u8, result.len + 1);
+  result.size = list->total_size + join.pre.size + sep_count*join.sep.size + join.post.size;
+  u8 *ptr = result.data = push_array_no_zero(arena, u8, result.size + 1);
 
-  memory_copy(ptr, join.pre.str, join.pre.len);
-  ptr += join.pre.len;
+  memory_copy(ptr, join.pre.data, join.pre.size);
+  ptr += join.pre.size;
   for (String8_Node *node = list->first; node != 0; node = node->next) {
-    memory_copy(ptr, node->string.str, node->string.len);
-    ptr += node->string.len;
+    memory_copy(ptr, node->string.data, node->string.size);
+    ptr += node->string.size;
     if (node->next != 0) {
-      memory_copy(ptr, join.sep.str, join.sep.len);
-      ptr += join.sep.len;
+      memory_copy(ptr, join.sep.data, join.sep.size);
+      ptr += join.sep.size;
     }
   }
-  memory_copy(ptr, join.post.str, join.post.len);
-  ptr += join.post.len;
+  memory_copy(ptr, join.post.data, join.post.size);
+  ptr += join.post.size;
   *ptr = 0;
 
   return(result);
@@ -445,17 +445,17 @@ str8_list_join(Arena *arena, String8_List *list, String_Join *optional_params) {
 
 internal String8
 str8_chop_last_slash(String8 s) {
-  if (s.len > 0) {
-    u8 *ptr = s.str + s.len - 1;
-    for (; ptr >= s.str; ptr -= 1) {
+  if (s.size > 0) {
+    u8 *ptr = s.data + s.size - 1;
+    for (; ptr >= s.data; ptr -= 1) {
       if (*ptr == '/' || *ptr == '\\') {
         break;
       }
     }
-    if (ptr >= s.str) {
-      s.len = ptr - s.str;
+    if (ptr >= s.data) {
+      s.size = ptr - s.data;
     } else {
-      s.len = 0;
+      s.size = 0;
     }
   }
   return(s);
@@ -463,17 +463,17 @@ str8_chop_last_slash(String8 s) {
 
 internal String8
 str8_skip_last_slash(String8 s) {
-  if (s.len > 0) {
-    u8 *ptr = s.str + s.len - 1;
-    for (; ptr >= s.str; ptr -= 1) {
+  if (s.size > 0) {
+    u8 *ptr = s.data + s.size - 1;
+    for (; ptr >= s.data; ptr -= 1) {
       if (*ptr == '/' || *ptr == '\\') {
         break;
       }
     }
-    if (ptr >= s.str) {
+    if (ptr >= s.data) {
       ptr += 1;
-      s.len = s.str + s.len - ptr;
-      s.str = ptr;
+      s.size = s.data + s.size - ptr;
+      s.data = ptr;
     }
   }
   return(s);
@@ -482,10 +482,10 @@ str8_skip_last_slash(String8 s) {
 internal String8
 str8_chop_last_dot(String8 s) {
   String8 result = s;
-  u64 idx = s.len;
+  u64 idx = s.size;
   for (;idx > 0;) {
     idx -= 1;
-    if (s.str[idx] == '.') {
+    if (s.data[idx] == '.') {
       result = str8_prefix(s, idx);
       break;
     }
@@ -496,10 +496,10 @@ str8_chop_last_dot(String8 s) {
 internal String8
 str8_skip_last_dot(String8 s) {
   String8 result = s;
-  u64 idx = s.len;
+  u64 idx = s.size;
   for (;idx > 0;) {
     idx -= 1;
-    if (s.str[idx] == '.') {
+    if (s.data[idx] == '.') {
       result = str8_skip(s, idx + 1);
       break;
     }
@@ -509,17 +509,17 @@ str8_skip_last_dot(String8 s) {
 
 internal String8
 str8_chop_past_last_slash(String8 s) {
-  if (s.len > 0) {
-    u8 *ptr = s.str + s.len - 1;
-    for (; ptr >= s.str; ptr -= 1) {
+  if (s.size > 0) {
+    u8 *ptr = s.data + s.size - 1;
+    for (; ptr >= s.data; ptr -= 1) {
       if (*ptr == '/' || *ptr == '\\') {
         break;
       }
     }
-    if (ptr >= s.str) {
-      s.len = (ptr + 1) - s.str;
+    if (ptr >= s.data) {
+      s.size = (ptr + 1) - s.data;
     } else {
-      s.len = 0;
+      s.size = 0;
     }
   }
   return(s);
@@ -528,10 +528,10 @@ str8_chop_past_last_slash(String8 s) {
 internal Path_Style
 path_style_from_str8(String8 s) {
   Path_Style result = PATH_STYLE_RELATIVE;
-  if (s.len >= 1 && s.str[0] == '/') {
+  if (s.size >= 1 && s.data[0] == '/') {
     result = PATH_STYLE_ABSOLUTE_UNIX;
-  } else if (s.len >= 2 && char_is_alpha(s.str[0]) && s.str[1] == ':') {
-    if (s.len == 2 || char_is_slash(s.str[2])) {
+  } else if (s.size >= 2 && char_is_alpha(s.data[0]) && s.data[1] == ':') {
+    if (s.size == 2 || char_is_slash(s.data[2])) {
       result = PATH_STYLE_ABSOLUTE_WINDOWS;
     }
   }
@@ -562,13 +562,13 @@ str8_path_list_resolve_dots_in_place(String8_List *list, Path_Style style) {
       str8_list_push_node(list, node);
       continue;
     }
-    if (node->string.len == 1 && node->string.str[0] == '.') {
+    if (node->string.size == 1 && node->string.data[0] == '.') {
       continue;
     }
-    if (node->string.len == 2 && node->string.str[0] == '.' && node->string.str[1] == '.') {
+    if (node->string.size == 2 && node->string.data[0] == '.' && node->string.data[1] == '.') {
       if (stack) {
-        list->node_count -= 1;
-        list->byte_count -= stack->node->string.len;
+        list->count -= 1;
+        list->total_size -= stack->node->string.size;
         sll_stack_pop(stack);
         if (!stack) {
           list->last = list->first;
@@ -619,7 +619,7 @@ internal String8
 path_absolute_dst_from_relative_dst_src(Arena *arena, String8 dst, String8 src) {
   String8 result = dst;
   Path_Style dst_style = path_style_from_str8(dst);
-  if (dst.len != 0 && dst_style == PATH_STYLE_RELATIVE) {
+  if (dst.size != 0 && dst_style == PATH_STYLE_RELATIVE) {
     Temp scratch = scratch_begin(&arena, 1);
     String8 path = str8f(scratch.arena, "%.*s/%.*s", str8_varg(src), str8_varg(dst));
     String8_List list = str8_split_path(scratch.arena, path);
@@ -751,20 +751,20 @@ utf16_encode(u16 *str, u32 codepoint) {
 internal String8
 str8_from_16(Arena *arena, String16 in) {
   String8 result = {0};
-  if (in.len) {
-    u64 cap = in.len*3;
-    u8 *str = push_array_no_zero(arena, u8, cap + 1);
-    u16 *ptr = in.str;
-    u16 *opl = ptr + in.len;
-    u64 len = 0;
+  if (in.size) {
+    u64 cap = in.size*3;
+    u8 *data = push_array_no_zero(arena, u8, cap + 1);
+    u16 *ptr = in.data;
+    u16 *opl = ptr + in.size;
+    u64 size = 0;
     Unicode_Decode consume;
     for (;ptr < opl; ptr += consume.increment) {
       consume = utf16_decode(ptr, opl - ptr);
-      len += utf8_encode(str + len, consume.codepoint);
+      size += utf8_encode(data + size, consume.codepoint);
     }
-    str[len] = 0;
-    arena_pop(arena, (cap - len));
-    result = str8_make(str, len);
+    data[size] = 0;
+    arena_pop(arena, (cap - size));
+    result = str8_make(data, size);
   }
   return(result);
 }
@@ -772,20 +772,20 @@ str8_from_16(Arena *arena, String16 in) {
 internal String16
 str16_from_8(Arena *arena, String8 in) {
   String16 result = {0};
-  if (in.len) {
-    u64 cap = in.len*2;
-    u16 *str = push_array_no_zero(arena, u16, cap + 1);
-    u8 *ptr = in.str;
-    u8 *opl = ptr + in.len;
-    u64 len = 0;
+  if (in.size) {
+    u64 cap = in.size*2;
+    u16 *data = push_array_no_zero(arena, u16, cap + 1);
+    u8 *ptr = in.data;
+    u8 *opl = ptr + in.size;
+    u64 size = 0;
     Unicode_Decode consume;
     for (;ptr < opl; ptr += consume.increment) {
       consume = utf8_decode(ptr, opl - ptr);
-      len += utf16_encode(str + len, consume.codepoint);
+      size += utf16_encode(data + size, consume.codepoint);
     }
-    str[len] = 0;
-    arena_pop(arena, (cap - len)*2);
-    result = str16_make(str, len);
+    data[size] = 0;
+    arena_pop(arena, (cap - size)*2);
+    result = str16_make(data, size);
   }
   return(result);
 }
@@ -793,18 +793,18 @@ str16_from_8(Arena *arena, String8 in) {
 internal String8
 str8_from_32(Arena *arena, String32 in) {
   String8 result = {0};
-  if (in.len) {
-    u64 cap = in.len*4;
-    u8 *str = push_array_no_zero(arena, u8, cap + 1);
-    u32 *ptr = in.str;
-    u32 *opl = ptr + in.len;
-    u64 len = 0;
+  if (in.size) {
+    u64 cap = in.size*4;
+    u8 *data = push_array_no_zero(arena, u8, cap + 1);
+    u32 *ptr = in.data;
+    u32 *opl = ptr + in.size;
+    u64 size = 0;
     for (;ptr < opl; ptr += 1) {
-      len += utf8_encode(str + len, *ptr);
+      size += utf8_encode(data + size, *ptr);
     }
-    str[len] = 0;
-    arena_pop(arena, (cap - len));
-    result = str8_make(str, len);
+    data[size] = 0;
+    arena_pop(arena, (cap - size));
+    result = str8_make(data, size);
   }
   return(result);
 }
@@ -812,21 +812,21 @@ str8_from_32(Arena *arena, String32 in) {
 internal String32
 str32_from_8(Arena *arena, String8 in) {
   String32 result = {0};
-  if (in.len) {
-    u64 cap = in.len;
-    u32 *str = push_array_no_zero(arena, u32, cap + 1);
-    u8 *ptr = in.str;
-    u8 *opl = ptr + in.len;
-    u64 len = 0;
+  if (in.size) {
+    u64 cap = in.size;
+    u32 *data = push_array_no_zero(arena, u32, cap + 1);
+    u8 *ptr = in.data;
+    u8 *opl = ptr + in.size;
+    u64 size = 0;
     Unicode_Decode consume;
     for (;ptr < opl; ptr += consume.increment) {
       consume = utf8_decode(ptr, opl - ptr);
-      str[len] = consume.codepoint;
-      len += 1;
+      data[size] = consume.codepoint;
+      size += 1;
     }
-    str[len] = 0;
-    arena_pop(arena, (cap - len)*4);
-    result = str32_make(str, len);
+    data[size] = 0;
+    arena_pop(arena, (cap - size)*4);
+    result = str32_make(data, size);
   }
   return(result);
 }

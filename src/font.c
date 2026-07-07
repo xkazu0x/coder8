@@ -8,9 +8,9 @@ font_load_from_image_file_path(Arena *arena, String8 path, u32 glyph_w, u32 glyp
   font.atlas = image_load(arena, path);
   font.glyph_w = glyph_w;
   font.glyph_h = glyph_h;
-  font.glyph_data_from_char_idx_table = push_array(arena, u32 *, font.chars.len);
+  font.glyph_data_from_char_idx_table = push_array(arena, u32 *, font.chars.size);
   u32 num_glyph_x = font.atlas.w/glyph_w;
-  for (u32 idx = 0; idx < chars.len; idx += 1) {
+  for (u32 idx = 0; idx < chars.size; idx += 1) {
     u32 glyph_x = (idx%num_glyph_x);
     u32 glyph_y = (idx/num_glyph_x);
     font.glyph_data_from_char_idx_table[idx] = (u32 *)font.atlas.data + glyph_y*glyph_h*font.atlas.w + glyph_x*glyph_w;

@@ -207,8 +207,8 @@ r_char(R_Texture render, Font font, u8 c, s32 x, s32 y, Vector4 color) {
 internal void
 r_text(R_Texture render, Font font, String8 text, s32 x, s32 y, Vector4 color) {
   s32 xx = x;
-  for_each_index(idx, text.len) {
-    r_char(render, font, text.str[idx], xx, y, color);
+  for_each_index(idx, text.size) {
+    r_char(render, font, text.data[idx], xx, y, color);
     xx += font.glyph_w;
   }
 }

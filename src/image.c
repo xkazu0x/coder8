@@ -5,43 +5,43 @@
 // NOTE: Byte Parser
 
 internal Byte_Parser
-byte_parser_make(String8 data) {
-  Byte_Parser result = {0};
-  result.data = data;
-  result.ptr = data.str;
-  result.opl = data.str + data.len;
-  return(result);
+byte_parser_make(String8 stream) {
+  Byte_Parser p = {0};
+  p.stream = stream;
+  p.ptr = p.stream.data;
+  p.opl = p.ptr + stream.size;
+  return(p);
 }
 
 internal void
 byte_parser_reset(Byte_Parser *p) {
-  p->ptr = p->data.str;
-  p->opl = p->ptr + p->data.len;
+  p->ptr = p->stream.data;
+  p->opl = p->ptr + p->stream.size;
 }
 
 internal u8
 byte_get8(Byte_Parser *p) {
-  u8 result = 0;
+  u8 r = 0;
   if (p->ptr < p->opl) {
-    result = *p->ptr++;
+    r = *p->ptr++;
   }
-  return(result);
+  return(r);
 }
 
 internal u16
 byte_get16le(Byte_Parser *p) {
   u8 lo = byte_get8(p);
   u8 hi = byte_get8(p);
-  u16 result = (hi << 8) | lo;
-  return(result);
+  u16 r = (hi << 8) | lo;
+  return(r);
 }
 
 internal u32
 byte_get32le(Byte_Parser *p) {
   u16 lo = byte_get16le(p);
   u16 hi = byte_get16le(p);
-  u32 result = (hi << 16) | lo;
-  return(result);
+  u32 r = (hi << 16) | lo;
+  return(r);
 }
 
 ////////////
@@ -56,9 +56,9 @@ bmp_test(Byte_Parser *p) {
   byte_get16le(p); // discard reserved
   byte_get32le(p); // discard data offset
   u32 sz = byte_get32le(p);
-  b32 result = (sz == 12 || sz == 40 || sz == 56 || sz == 108 || sz == 124);
+  b32 r = (sz == 12 || sz == 40 || sz == 56 || sz == 108 || sz == 124);
   byte_parser_reset(p);
-  return(result);
+  return(r);
 }
 
 internal BMP_Info
@@ -148,7 +148,7 @@ image_load(Arena *arena, String8 path) {
   Image result = {0};
   Temp scratch = scratch_begin(&arena, 1);
   String8 data = data_from_file_path(scratch.arena, path);
-  if (data.len > 0) {
+  if (data.size > 0) {
     Byte_Parser parser = byte_parser_make(data);
     if (!bmp_test(&parser)) invalid_path;
     BMP_Info info = bmp_parse(&parser);
@@ -158,7 +158,7 @@ image_load(Arena *arena, String8 path) {
     result.data = push_array(arena, u8, info.w*info.h*(info.bpp/8));
     u32 row_sz = info.w*info.bpp/8;
     u8 *dst = result.data + (info.h - 1)*row_sz;
-    u8 *src = data.str + info.off;
+    u8 *src = data.data + info.off;
     for (u32 i = 0; i < info.h; i += 1) {
       memory_copy(dst, src, row_sz);
       dst -= row_sz;

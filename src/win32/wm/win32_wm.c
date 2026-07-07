@@ -366,7 +366,7 @@ wm_window_open(String8 name, u32 w, u32 h) {
 
     hwnd = CreateWindowExW(ex_style_flags,
                            L"graphical_window",
-                           (WCHAR *)name16.str,
+                           (WCHAR *)name16.data,
                            style_flags,
                            x, y,
                            w, h,
@@ -400,7 +400,7 @@ wm_window_set_name(WM_Window handle, String8 name) {
   W32_WM_Window *window = w32_wm_window_from_handle(handle);
   if (window != 0) {
     String16 name16 = str16_from_8(scratch.arena, name);
-    SetWindowTextW(window->hwnd, name16.str);
+    SetWindowTextW(window->hwnd, name16.data);
   }
   scratch_end(scratch);
 }

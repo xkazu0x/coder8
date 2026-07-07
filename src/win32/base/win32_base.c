@@ -111,10 +111,10 @@ get_current_path(Arena *arena) {
 internal b32
 set_current_path(String8 path) {
   b32 result = 1;
-  if (path.len < (MAX_PATH - 1)) {
+  if (path.size < (MAX_PATH - 1)) {
     Temp scratch = scratch_begin(0, 0);
     String16 path16 = str16_from_8(scratch.arena, path);
-    result = SetCurrentDirectoryW(path16.str);
+    result = SetCurrentDirectoryW(path16.data);
     scratch_end(scratch);
   }
   return(result);
@@ -133,14 +133,15 @@ file_open(String8 path, File_Flags flags) {
   DWORD share_mode = 0;
   DWORD creation_disposition = OPEN_EXISTING;
   SECURITY_ATTRIBUTES security_attributes = {sizeof(security_attributes), 0, 0};
-  if (flags & FILE_FLAG_READ)        access_flags |= GENERIC_READ;
-  if (flags & FILE_FLAG_WRITE)       access_flags |= GENERIC_WRITE;
-  if (flags & FILE_FLAG_EXECUTE)     access_flags |= GENERIC_EXECUTE;
-  if (flags & FILE_FLAG_SHARE_READ)  share_mode |= FILE_SHARE_READ;
-  if (flags & FILE_FLAG_SHARE_WRITE) share_mode |= FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-  if (flags & FILE_FLAG_WRITE)       creation_disposition |= CREATE_ALWAYS;
-  if (flags & FILE_FLAG_INHERIT)     security_attributes.bInheritHandle = 1;
-  HANDLE handle = CreateFileW((WCHAR *)path16.str, access_flags, share_mode, &security_attributes, creation_disposition, FILE_ATTRIBUTE_NORMAL, 0);
+  if (flags & FILE_FLAG_READ)        {access_flags |= GENERIC_READ;}
+  if (flags & FILE_FLAG_WRITE)       {access_flags |= GENERIC_WRITE;}
+  if (flags & FILE_FLAG_EXECUTE)     {access_flags |= GENERIC_EXECUTE;}
+  if (flags & FILE_FLAG_SHARE_READ)  {share_mode |= FILE_SHARE_READ;}
+  if (flags & FILE_FLAG_SHARE_WRITE) {share_mode |= FILE_SHARE_WRITE|FILE_SHARE_DELETE;}
+  if (flags & FILE_FLAG_WRITE)       {creation_disposition = CREATE_ALWAYS;}
+  if (flags & FILE_FLAG_APPEND)      {creation_disposition = OPEN_ALWAYS; access_flags |= FILE_APPEND_DATA;}
+  if (flags & FILE_FLAG_INHERIT)     {security_attributes.bInheritHandle = 1;}
+  HANDLE handle = CreateFileW((WCHAR *)path16.data, access_flags, share_mode, &security_attributes, creation_disposition, FILE_ATTRIBUTE_NORMAL, 0);
   if (handle != INVALID_HANDLE_VALUE) {
     result.data[0] = (u64)handle;
   } else {
@@ -149,6 +150,34 @@ file_open(String8 path, File_Flags flags) {
   }
   scratch_end(scratch);
   return(result);
+}
+
+internal u64
+file_write(File file, u64 min, u64 max, void *data) {
+  if (file_match(file, file_zero())) {return(0);};
+  HANDLE handle = (HANDLE)file.data[0];
+  u64 src_off = 0;
+  u64 dst_off = min;
+  u64 total_write_size = max - min;
+  for (;;) {
+    void *bytes_src = (u8 *)data + src_off;
+    u64 bytes_left = total_write_size - src_off;
+    DWORD write_size = (DWORD)min(MB(1), bytes_left);
+    DWORD bytes_written = 0;
+    OVERLAPPED overlapped = {0};
+    overlapped.Offset = (dst_off&0x00000000ffffffffull);
+    overlapped.OffsetHigh = (dst_off&0xffffffff00000000ull) >> 32;
+    BOOL success = WriteFile(handle, bytes_src, write_size, &bytes_written, &overlapped);
+    if (success == 0) {
+      break;
+    }
+    src_off += bytes_written;
+    dst_off += bytes_written;
+    if (bytes_left == 0) {
+      break;
+    }
+  }
+  return(src_off);
 }
 
 internal void
@@ -184,7 +213,7 @@ file_read(File file, u64 min, u64 max, void *out_data) {
 }
 
 internal File_Properties
-properties_from_file(File file) {
+file_properties(File file) {
   File_Properties result = {0};
   if (!file_match(file, file_zero())) {
     HANDLE handle = (HANDLE)file.data[0];
@@ -197,6 +226,16 @@ properties_from_file(File file) {
   return(result);
 }
 
+internal b32
+file_path_move(String8 dst, String8 src) {
+  Temp scratch = scratch_begin(0, 0);
+  String16 dst16 = str16_from_8(scratch.arena, dst);
+  String16 src16 = str16_from_8(scratch.arena, src);
+  b32 result = MoveFileW((WCHAR *)src16.data, (WCHAR *)dst16.data);
+  scratch_end(scratch);
+  return(result);
+}
+
 // NOTE: directory iteration
 internal File_Iter
 file_iter_begin(Arena *arena, String8 path) {
@@ -204,14 +243,14 @@ file_iter_begin(Arena *arena, String8 path) {
   String8 path_with_wildcard = str8_cat(scratch.arena, path, str8_lit("\\*"));
   String16 path16 = str16_from_8(scratch.arena, path_with_wildcard);
   W32_File_Iter *iter = push_array(arena, W32_File_Iter, 1);
-  if (path.len == 0) {
+  if (path.size == 0) {
     iter->is_volume_iter = 1;
-    WCHAR str[512];
-    DWORD len = GetLogicalDriveStringsW(sizeof(str), str);
+    WCHAR data[512];
+    DWORD size = GetLogicalDriveStringsW(sizeof(data), data);
     String8_List drive_strings = {0};
-    for (u64 off = 0; off < (u64)len;) {
-      String16 next_drive_string_16 = str16_cstr((u16 *)str+off);
-      off += next_drive_string_16.len + 1;
+    for (u64 off = 0; off < (u64)size;) {
+      String16 next_drive_string_16 = str16_cstr((u16 *)data+off);
+      off += next_drive_string_16.size + 1;
       String8 next_drive_string = str8_from_16(arena, next_drive_string_16);
       next_drive_string = str8_chop_last_slash(next_drive_string);
       str8_list_push(scratch.arena, &drive_strings, next_drive_string);
@@ -219,7 +258,7 @@ file_iter_begin(Arena *arena, String8 path) {
     iter->drive_strings = str8_array_from_list(arena, &drive_strings);
     iter->drive_strings_iter_idx = 0;
   } else {
-    iter->handle = FindFirstFileExW((WCHAR *)path16.str, FindExInfoBasic, &iter->find_data, FindExSearchNameMatch, 0, FIND_FIRST_EX_LARGE_FETCH);
+    iter->handle = FindFirstFileExW((WCHAR *)path16.data, FindExInfoBasic, &iter->find_data, FindExSearchNameMatch, 0, FIND_FIRST_EX_LARGE_FETCH);
   }
   scratch_end(scratch);
   File_Iter result = w32_handle_from_file_iter(iter);
@@ -320,7 +359,7 @@ w32_entry_point_caller(int argc, WCHAR **wargv) {
   Arena *arg_arena = arena_alloc(.reserve_size = MB(1), .commit_size = KB(32));
   char **argv = push_array(arg_arena, char *, argc);
   for (int i = 0; i < argc; i += 1) {
-    argv[i] = (char *)str8_from_16(arg_arena, str16_cstr((u16 *)wargv[i])).str;
+    argv[i] = (char *)str8_from_16(arg_arena, str16_cstr((u16 *)wargv[i])).data;
   }
 
   // NOTE: set up thread context

@@ -15,9 +15,10 @@ enum {
   FILE_FLAG_READ        = (1<<0),
   FILE_FLAG_WRITE       = (1<<1),
   FILE_FLAG_EXECUTE     = (1<<2),
-  FILE_FLAG_SHARE_READ  = (1<<3),
-  FILE_FLAG_SHARE_WRITE = (1<<4),
-  FILE_FLAG_INHERIT     = (1<<5),
+  FILE_FLAG_APPEND      = (1<<3),
+  FILE_FLAG_SHARE_READ  = (1<<4),
+  FILE_FLAG_SHARE_WRITE = (1<<5),
+  FILE_FLAG_INHERIT     = (1<<6),
 };
 
 typedef struct File_Properties File_Properties;
@@ -61,7 +62,9 @@ internal String8 data_from_file_path(Arena *arena, String8 path);
 internal File            file_open(String8 path, File_Flags flags);
 internal void            file_close(File file);
 internal u64             file_read(File file, u64 min, u64 max, void *out_data);
-internal File_Properties properties_from_file(File file);
+internal u64             file_write(File file, u64 min, u64 max, void *data);
+internal File_Properties file_properties(File file);
+internal b32             file_path_move(String8 dst, String8 src);
 
 // NOTE: directory iteration
 internal File_Iter file_iter_begin(Arena *arena, String8 path);

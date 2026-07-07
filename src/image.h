@@ -6,7 +6,7 @@
 
 typedef struct Byte_Parser Byte_Parser;
 struct Byte_Parser {
-  String8 data;
+  String8 stream;
   u8 *ptr;
   u8 *opl;
 };
