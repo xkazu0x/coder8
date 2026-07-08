@@ -361,9 +361,9 @@ str8_array_from_list(Arena *arena, String8_List *list) {
   result.count = list->count;
   result.total_size = list->total_size;
   result.data = push_array(arena, String8, result.count);
-  u64 idx = 0;
-  for (String8_Node *n = list->first; n != 0; n = n->next, idx += 1) {
-    result.data[idx] = n->string;
+  u64 i = 0;
+  for (String8_Node *n = list->first; n != 0; n = n->next, i += 1) {
+    result.data[i] = n->string;
   }
   return(result);
 }
