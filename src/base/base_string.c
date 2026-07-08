@@ -621,7 +621,7 @@ path_absolute_dst_from_relative_dst_src(Arena *arena, String8 dst, String8 src) 
   Path_Style dst_style = path_style_from_str8(dst);
   if (dst.size != 0 && dst_style == PATH_STYLE_RELATIVE) {
     Temp scratch = scratch_begin(&arena, 1);
-    String8 path = str8f(scratch.arena, "%.*s/%.*s", str8_varg(src), str8_varg(dst));
+    String8 path = str8f(scratch.arena, "%.*s/%.*s", str8_fmt(src), str8_fmt(dst));
     String8_List list = str8_split_path(scratch.arena, path);
     Path_Style style = path_style_from_str8(src);
     str8_path_list_resolve_dots_in_place(&list, style);

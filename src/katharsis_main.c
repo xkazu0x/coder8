@@ -119,8 +119,9 @@ typedef enum Cursor_Mode {
 } Cursor_Mode;
 
 typedef enum Input_Command {
-  INPUT_COMMAND_RENAME,
-  INPUT_COMMAND_FIND,
+  INPUT_COMMAND_CREATE_FILE,
+  INPUT_COMMAND_RENAME_FILE,
+  INPUT_COMMAND_OPEN_FILE,
 } Input_Command;
 
 typedef struct Time_Info Time_Info;
@@ -193,14 +194,13 @@ struct Program_State {
   /////////////////////
   // NOTE: File State
 
-  b32 file_modified;
-
   u64 file_path_size;
   u8 file_path_data[256];
 
   u64 file_name_size;
   u8 file_name_data[256];
 
+  b32 file_modified;
   Arena *line_arena;
   Line_List lines;
   Line *first_free_line;
@@ -212,10 +212,8 @@ struct Program_State {
   s32 cursor_x;
   s32 cursor_y;
   s32 pinned_x;
-
   s32 offset_x;
   s32 offset_y;
-
   s32 range_x0;
   s32 range_y0;
   s32 range_x1;
@@ -262,9 +260,9 @@ line_release(Line *line) {
 }
 
 internal Line *
-add_line(Line *position) {
+add_line(Line *p) {
   Line *line = line_alloc();
-  dll_insert(state->lines.first, state->lines.last, position, line);
+  dll_insert(state->lines.first, state->lines.last, p, line);
   state->lines.count += 1;
   return(line);
 }
@@ -345,22 +343,86 @@ get_file_path(Arena *arena) {
   return(result);
 }
 
-internal void
-save_file(void) {
-  Temp scratch = scratch_begin(0, 0);
-  String8 file_path = get_file_path(scratch.arena);
+internal String8
+get_file_path_from_input(Arena *arena) {
+  Temp scratch = scratch_begin(&arena, 1);
+  String8 path_abs = str8_make(state->file_path_data, state->file_path_size);
+  String8 path_rel = str8_make(state->input_data, state->input_size);
+  String8 path = path_absolute_dst_from_relative_dst_src(scratch.arena, path_rel, path_abs);
+  String8_List list = str8_split_path(scratch.arena, path);
+  String_Join join = {.sep = s("/")};
+  String8 result = str8_list_join(arena, &list, &join);
+  scratch_end(scratch);
+  return(result);
+}
 
-  String8_List data_list = {0};
+internal void
+reset_file(void) {
+  for_each_node(Line, line, state->lines.first) {
+    line_release(line);
+  }
+
+  state->file_path_size = 0;
+  state->file_name_size = 0;
+  state->file_modified = 0;
+
+  arena_clear(state->line_arena);
+  memory_zero_struct(&state->lines);
+
+  state->first_free_line = 0;
+  state->curr_line = 0;
+  state->prev_cursor_mode = CURSOR_MODE_NORMAL;
+  state->curr_cursor_mode = state->prev_cursor_mode;
+  state->cursor_x = 0;
+  state->cursor_y = 0;
+  state->pinned_x = 0;
+  state->offset_x = 0;
+  state->offset_y = 1;
+  state->range_x0 = 0;
+  state->range_y0 = 0;
+  state->range_x1 = state->char_per_w - state->offset_x;
+  state->range_y1 = state->char_per_h - state->offset_y;
+}
+
+internal void
+rename_file(String8 file_path) {
+  String8 path = str8_chop_past_last_slash(file_path);
+  String8 name = str8_skip_last_slash(file_path);
+  state->file_path_size = capped_write(state->file_path_data, array_count(state->file_path_data), 0, path.data, path.size);
+  state->file_name_size = capped_write(state->file_name_data, array_count(state->file_name_data), 0, name.data, name.size);
+}
+
+internal void
+create_file_path(String8 file_path) {
+  reset_file();
+  rename_file(file_path);
+  state->curr_line = add_line(state->curr_line);
+}
+
+internal void
+rename_file_path(String8 new_file_path) {
+  Temp scratch = scratch_begin(0, 0);
+  String8 old_file_path = get_file_path(scratch.arena);
+  file_path_move(new_file_path, old_file_path);
+  rename_file(new_file_path);
+  scratch_end(scratch);
+}
+
+internal void
+save_file_path(String8 file_path) {
+  Temp scratch = scratch_begin(0, 0);
+
+  String8_List list = {0};
   for_each_node(Line, line, state->lines.first) {
     String8 data = str8_make(line->data, line->size);
-    str8_list_push(scratch.arena, &data_list, data);
-    str8_list_push(scratch.arena, &data_list, s("\r\n"));
+    str8_list_push(scratch.arena, &list, data);
+    str8_list_push(scratch.arena, &list, s("\r\n"));
   }
 
   File file = file_open(file_path, FILE_FLAG_WRITE);
   if (!file_match(file, file_zero())) {
     u64 file_off = 0;
-    for_each_node(String8_Node, n, data_list.first) {
+    for_each_node(String8_Node, n, list.first) {
       u64 write_size = n->string.size;
       u8 *write_data = n->string.data;
       u64 file_write_size = file_write(file, file_off, file_off+write_size, write_data);
@@ -374,10 +436,15 @@ save_file(void) {
 }
 
 internal void
-load_file(void) {
+open_file_path(String8 file_path) {
   Temp scratch = scratch_begin(0, 0);
-  String8 path = get_file_path(scratch.arena);
-  String8 data = data_from_file_path(scratch.arena, path);
+
+  reset_file();
+  rename_file(file_path);
+
+  // NOTE: improve file loading from memory
+  // create lines with or without lf/crlf?
+  String8 data = data_from_file_path(scratch.arena, file_path);
   if (data.size > 0) {
     u8 *ptr = data.data;
     u8 *opl = ptr + data.size;
@@ -399,6 +466,8 @@ load_file(void) {
       ptr += 1;
     }
   }
+
+  state->curr_line = state->lines.first;
   scratch_end(scratch);
 }
 
@@ -572,66 +641,47 @@ handle_input_events(WM_Event *event) {
       }
 
       if (event->key == WM_KEY_RETURN) {
-        switch (state->input_command) {
-          case INPUT_COMMAND_RENAME: {
+        switch (state->input_command)
+        {
+          case INPUT_COMMAND_CREATE_FILE: {
             if (state->input_size > 0) {
               Temp scratch = scratch_begin(0, 0);
-              String8 old_path = get_file_path(scratch.arena);
-              state->file_name_size = capped_write(state->file_name_data, array_count(state->file_name_data), 0, state->input_data, state->input_size);
-              if (old_path.size > 0) {
-                String8 new_path = get_file_path(scratch.arena);
-                file_path_move(new_path, old_path);
-              }
+              String8 file_path = get_file_path_from_input(scratch.arena);
+              create_file_path(file_path);
               scratch_end(scratch);
             }
             state->curr_program_mode = PROGRAM_MODE_EDITOR;
           } break;
-          case INPUT_COMMAND_FIND: {
+
+          case INPUT_COMMAND_RENAME_FILE: {
+            if (state->input_size > 0) {
+              Temp scratch = scratch_begin(0, 0);
+              String8 file_path = get_file_path_from_input(scratch.arena);
+              rename_file_path(file_path);
+              scratch_end(scratch);
+            }
+            state->curr_program_mode = PROGRAM_MODE_EDITOR;
+          } break;
+
+          case INPUT_COMMAND_OPEN_FILE: {
             File_Find find = state->find_files.data[state->selected_find_file_idx];
-            if (find.is_directory) {
-              String8 input = str8_make(state->input_data, state->input_size);
-              String8 input_find = str8_skip_last_slash(input);
-              state->input_size -= input_find.size;
-              state->input_size += capped_write(state->input_data, array_count(state->input_data), state->input_size, find.name.data, find.name.size);
-              state->input_cursor = (s32)state->input_size;
-              if (state->input_cursor + 1 > state->input_range1) {
-                s32 amt = state->input_cursor - state->input_range1 + 1;
-                state->input_range0 += amt;
-                state->input_range1 += amt;
-              }
-              input_was_modified = 1;
-            } else {
-              String8 input = str8_make(state->input_data, state->input_size);
-              String8 input_path = str8_chop_past_last_slash(input);
-
-              if (find.is_executable) {
-                find.name.size -= 1;
-              }
-
-              state->file_modified = 0;
-
-              state->file_path_size = capped_write(state->file_path_data, array_count(state->file_path_data), 0, input_path.data, input_path.size);
-              state->file_name_size = capped_write(state->file_name_data, array_count(state->file_name_data), 0, find.name.data, find.name.size);
-
-              for_each_node(Line, line, state->lines.first) {
-                line_release(line);
-              }
-              arena_clear(state->line_arena);
-              memory_zero_struct(&state->lines);
-              state->first_free_line = 0;
-              state->prev_cursor_mode = CURSOR_MODE_NORMAL;
-              state->curr_cursor_mode = state->prev_cursor_mode;
-              state->cursor_x = 0;
-              state->cursor_y = 0;
-              state->pinned_x = 0;
-              state->offset_x = 0;
-              state->offset_y = 1;
-              state->range_x0 = 0;
-              state->range_y0 = 0;
-              state->range_x1 = state->char_per_w - state->offset_x;
-              state->range_y1 = state->char_per_h - state->offset_y;
-              load_file();
-              state->curr_line = state->lines.first;
+            String8 input = str8_make(state->input_data, state->input_size);
+            String8 input_find = str8_skip_last_slash(input);
+            state->input_size -= input_find.size;
+            state->input_size += capped_write(state->input_data, array_count(state->input_data), state->input_size, find.name.data, find.name.size);
+            state->input_cursor = (s32)state->input_size;
+            if (state->input_cursor + 1 > state->input_range1) {
+              s32 amt = state->input_cursor - state->input_range1 + 1;
+              state->input_range0 += amt;
+              state->input_range1 += amt;
+            }
+            input_was_modified = 1;
+            if (!find.is_directory) {
+              if (find.is_executable) find.name.size -= 1;
+              Temp scratch = scratch_begin(0, 0);
+              String8 file_path = get_file_path_from_input(scratch.arena);
+              open_file_path(file_path);
+              scratch_end(scratch);
               state->curr_program_mode = PROGRAM_MODE_EDITOR;
             }
           } break;
@@ -792,22 +842,30 @@ handle_editor_events(WM_Event *event) {
       if (state->curr_cursor_mode == CURSOR_MODE_NORMAL) {
         if (!event->is_repeat) {
 
+          if (event->key == WM_KEY_C && event->modifiers & WM_MODIFIERS_SHIFT) {
+            setup_input(s("create file:"), INPUT_COMMAND_CREATE_FILE);
+            state->curr_program_mode = PROGRAM_MODE_INPUT;
+          }
+
           if (event->key == WM_KEY_R && event->modifiers & WM_MODIFIERS_SHIFT) {
-            setup_input(s("rename file:"), INPUT_COMMAND_RENAME);
+            setup_input(s("rename file:"), INPUT_COMMAND_RENAME_FILE);
             state->curr_program_mode = PROGRAM_MODE_INPUT;
           }
 
           if (event->key == WM_KEY_S && event->modifiers & WM_MODIFIERS_SHIFT) {
             if (state->file_name_size > 0) {
-              save_file();
+              Temp scratch = scratch_begin(0, 0);
+              String8 file_path = get_file_path(scratch.arena);
+              save_file_path(file_path);
+              scratch_end(scratch);
             } else {
-              setup_input(s("rename file:"), INPUT_COMMAND_RENAME);
+              setup_input(s("rename file:"), INPUT_COMMAND_RENAME_FILE);
               state->curr_program_mode = PROGRAM_MODE_INPUT;
             }
           }
 
-          if (event->key == WM_KEY_F && event->modifiers & WM_MODIFIERS_SHIFT) {
-            setup_input(s("find file:"), INPUT_COMMAND_FIND);
+          if (event->key == WM_KEY_O && event->modifiers & WM_MODIFIERS_SHIFT) {
+            setup_input(s("open file:"), INPUT_COMMAND_OPEN_FILE);
             state->input_size = capped_write(state->input_data, array_count(state->input_data), 0, state->file_path_data, state->file_path_size);
             state->input_cursor = (s32)state->input_size;
             if (state->input_cursor + 1 > state->input_range1) {
@@ -1152,102 +1210,105 @@ handle_editor_events(WM_Event *event) {
   }
 }
 
-/////////////////////
-// NOTE: Entry Points
+///////////////////
+// NOTE: Draw Modes
 
-internal b32
-frame(void) {
-  b32 should_quit = 0;
+internal void
+draw_editor(void) {
+  s32 total_file_size = 0;
+  Font font = state->font;
+  R_Texture framebuffer = state->framebuffer;
 
   //////////////////////
-  // NOTE: Handle Events
+  // NOTE: File Contents
 
-  WM_Event_List events = wm_get_events(state->frame_arena, 0);
-  for_each_node(WM_Event, event, events.first) {
-    handle_window_events(event, &should_quit);
-    handle_general_events(event);
-    if (state->curr_program_mode == PROGRAM_MODE_INPUT) handle_input_events(event);
-    if (state->curr_program_mode == PROGRAM_MODE_EDITOR) handle_editor_events(event);
+  {
+    s32 x = state->offset_x*font.glyph_w;
+    s32 y = (state->offset_y - state->range_y0)*font.glyph_h;
+
+    Vector4 color = {0};
+    if (state->curr_program_mode == PROGRAM_MODE_EDITOR) {
+      color = normal_from_argb(COLOR_WHITE);
+    } else {
+      color = normal_from_argb(COLOR_GRAY_DARK);
+    }
+
+    for_each_node(Line, line, state->lines.first) {
+      if (state->curr_program_mode == PROGRAM_MODE_EDITOR && line == state->curr_line) {
+        { // NOTE: line highlight
+          s32 x0 = x;
+          s32 y0 = y;
+          s32 x1 = framebuffer.w;
+          s32 y1 = y0 + font.glyph_h;
+          r_rect(framebuffer, x0, y0, x1, y1, COLOR_GRAY_DARK);
+        }
+
+        { // NOTE: cursor
+          s32 x0 = x + (state->cursor_x - state->range_x0)*font.glyph_w;
+          s32 y0 = y;
+          s32 x1 = x0 + font.glyph_w;
+          s32 y1 = y0 + font.glyph_h;
+          u32 cursor_color = (state->curr_cursor_mode == CURSOR_MODE_NORMAL) ? COLOR_GREEN_DARK : COLOR_GREEN_LIGHT;
+          r_rect(framebuffer, x0, y0, x1, y1, cursor_color);
+        }
+      }
+
+      // NOTE: line data
+      String8 data = str8_make(line->data, line->size);
+      String8 text = str8_substr(data, state->range_x0, state->range_x1);
+      r_text(framebuffer, font, text, x, y, color);
+
+      y += font.glyph_h;
+      total_file_size += (s32)line->size;
+    }
   }
 
   ///////////////
-  // NOTE: Render
+  // NOTE: Header
 
-  R_Texture framebuffer = state->framebuffer;
-  Font font = state->font;
+  {
+    s32 x = 0;
+    s32 y = 0;
 
-  r_clear(framebuffer, COLOR_BLACK);
+    // NOTE: background
+    s32 x0 = x;
+    s32 y0 = y;
+    s32 x1 = framebuffer.w;
+    s32 y1 = font.glyph_h;
+    r_rect(framebuffer, x0, y0, x1, y1, COLOR_BLACK);
 
-  { // NOTE: PROGRAM_MODE_EDITOR
-    { // NOTE: lines
-      s32 x = state->offset_x*font.glyph_w;
-      s32 y = (state->offset_y - state->range_y0)*font.glyph_h;
-      Vector4 color = normal_from_argb(COLOR_WHITE);
-      if (state->curr_program_mode == PROGRAM_MODE_INPUT) {
-        color = normal_from_argb(COLOR_GRAY_DARK);
-      }
+    // NOTE: file name
+    Vector4 color = normal_from_argb(COLOR_GRAY);
+    String8 name = {0};
+    if (state->file_name_size > 0) {
+      name = str8_make(state->file_name_data, state->file_name_size);
+    } else {
+      name = s("[nameless]");
+    }
+    r_text(framebuffer, font, name, x, y, color);
 
-      for_each_node(Line, line, state->lines.first) {
-        if (state->curr_program_mode == PROGRAM_MODE_EDITOR &&
-          line == state->curr_line) {
-          { // NOTE: line highlight
-            s32 x0 = x;
-            s32 y0 = y;
-            s32 x1 = framebuffer.w;
-            s32 y1 = y0 + font.glyph_h;
-            r_rect(framebuffer, x0, y0, x1, y1, COLOR_GRAY_DARK);
-          }
-          { // NOTE: cursor
-            s32 x0 = x + (state->cursor_x - state->range_x0)*font.glyph_w;
-            s32 y0 = y;
-            s32 x1 = x0 + font.glyph_w;
-            s32 y1 = y0 + font.glyph_h;
-            u32 cursor_color = (state->curr_cursor_mode == CURSOR_MODE_NORMAL) ? COLOR_GREEN_DARK : COLOR_GREEN_LIGHT;
-            r_rect(framebuffer, x0, y0, x1, y1, cursor_color);
-          }
-        }
-        // NOTE: line data
-        String8 data = str8_make(line->data, line->size);
-        String8 text = str8_substr(data, state->range_x0, state->range_x1);
-        r_text(framebuffer, font, text, x, y, color);
-        y += font.glyph_h;
-      }
+    // NOTE: modified symbol
+    if (state->file_modified) {
+      x += (s32)name.size*font.glyph_w;
+      r_char(framebuffer, font, '*', x, y, color);
     }
 
-    { // NOTE: header
-      s32 x = 0;
-      s32 y = 0;
-      {
-        s32 x0 = x;
-        s32 y0 = y;
-        s32 x1 = framebuffer.w;
-        s32 y1 = font.glyph_h;
-        r_rect(framebuffer, x0, y0, x1, y1, COLOR_BLACK);
-      }
-      Vector4 color = normal_from_argb(COLOR_GRAY);
+    // NOTE: file info
+    String8 info = str8f(state->frame_arena, "%db %d:%d", total_file_size, state->cursor_x, state->cursor_y);
+    x = framebuffer.w - (s32)info.size*font.glyph_w;
+    r_text(framebuffer, font, info, x, y, color);
+  }
+}
 
-      String8 name = {0};
-      if (state->file_name_size > 0) {
-        name = str8_make(state->file_name_data, state->file_name_size);
-      } else {
-        name = s("[nameless]");
-      }
-      r_text(framebuffer, font, name, x, y, color);
-
-      if (state->file_modified) {
-        x += (s32)name.size*font.glyph_w;
-        r_char(framebuffer, font, '*', x, y, color);
-      }
-
-      String8 cursor_info = str8f(state->frame_arena, "%d:%d", state->cursor_x, state->cursor_y);
-      x = framebuffer.w - (s32)cursor_info.size*font.glyph_w;
-      r_text(framebuffer, font, cursor_info, x, y, color);
-    }
-  } // NOTE: PROGRAM_MODE_EDITOR
-
+internal void
+draw_input(void) {
   if (state->curr_program_mode == PROGRAM_MODE_INPUT) {
     s32 x = 0;
     s32 y = state->input_offset_y;
+
+    Font font = state->font;
+    R_Texture framebuffer = state->framebuffer;
+
     { // NOTE: background
       s32 x0 = x*font.glyph_w;
       s32 y0 = y*font.glyph_h;
@@ -1274,11 +1335,16 @@ frame(void) {
     String8 data = str8_make(state->input_data, state->input_size);
     String8 text = str8_substr(data, state->input_range0, state->input_range1);
     r_text(framebuffer, font, text, x*font.glyph_w, y*font.glyph_h, normal_from_argb(COLOR_GRAY_LIGHT));
-  } // NOTE: PROGRAM_MODE_INPUT
+  }
+}
 
-  // NOTE: FIND FILES
-  if (state->curr_program_mode == PROGRAM_MODE_INPUT && state->input_command == INPUT_COMMAND_FIND) {
-    // NOTE: construct buttons
+internal void
+draw_file_find(void) {
+  if (state->curr_program_mode == PROGRAM_MODE_INPUT && state->input_command == INPUT_COMMAND_OPEN_FILE) {
+    Font font = state->font;
+    R_Texture framebuffer = state->framebuffer;
+
+    // NOTE: buttons from find files
     File_Find_Array find_files = state->find_files;
     u64 button_count = min((state->find_range_y1 - state->find_range_y0), find_files.count);
     UI_Button *buttons = push_array(state->frame_arena, UI_Button, button_count);
@@ -1312,12 +1378,17 @@ frame(void) {
     // NOTE: draw buttons
     String8 input = str8_make(state->input_data, state->input_size);
     String8 input_find = str8_skip_last_slash(input);
+
     for_each_index(button_idx, button_count) {
       UI_Button *b = buttons + button_idx;
+
       s32 x = b->x0;
       s32 y = b->y0;
+
       r_rect(framebuffer, b->x0, b->y0, b->x1, b->y1, (b->is_active) ? b->bg1_color : b->bg0_color);
       r_text(framebuffer, font, b->label, x, y, normal_from_argb(b->fg0_color));
+
+      // NOTE: char match highlight
       Vector4 color = normal_from_argb(b->fg1_color);
       u8 *a_ptr = input_find.data;
       u8 *a_opl = a_ptr + input_find.size;
@@ -1339,12 +1410,19 @@ frame(void) {
       }
     }
   }
+}
 
-  // NOTE: time info
+internal void
+draw_time_info(void) {
   if (state->should_display_time_info) {
+    Font font = state->font;
+    R_Texture framebuffer = state->framebuffer;
+
     Time_Info info = state->time_info;
     Vector4 color = normal_from_argb(COLOR_GREEN_LIGHT);
-    s32 x, y;
+
+    s32 x = 0;
+    s32 y = 0;
 
     String8 text0 = str8f(state->frame_arena, "%.2f %5.2f", 1.0f/us_to_sec(info.last_us_per_frame), us_to_ms(info.last_us_per_frame));
     x = framebuffer.w - (s32)text0.size*font.glyph_w;
@@ -1356,11 +1434,41 @@ frame(void) {
     y = framebuffer.h - font.glyph_h;
     r_text(framebuffer, font, text1, x, y, color);
   }
+}
+
+/////////////////////
+// NOTE: Entry Points
+
+internal b32
+frame(void) {
+  b32 should_quit = 0;
+
+  //////////////////////
+  // NOTE: Handle Events
+
+  WM_Event_List events = wm_get_events(state->frame_arena, 0);
+  for_each_node(WM_Event, event, events.first) {
+    handle_window_events(event, &should_quit);
+    handle_general_events(event);
+    if (state->curr_program_mode == PROGRAM_MODE_EDITOR) handle_editor_events(event);
+    if (state->curr_program_mode == PROGRAM_MODE_INPUT) handle_input_events(event);
+  }
+
+  ///////////////
+  // NOTE: Render
+
+  R_Texture framebuffer = state->framebuffer;
+  r_clear(framebuffer, COLOR_BLACK);
+
+  draw_editor();
+  draw_input();
+  draw_file_find();
+  draw_time_info();
 
   ////////////////
   // NOTE: Present
 
-  r_window_blit(state->window, state->framebuffer);
+  r_window_blit(state->window, framebuffer);
 
   ////////////////////
   // NOTE: Reset State
@@ -1417,6 +1525,9 @@ entry_point(int argc, char **argv) {
     state->char_per_h = state->framebuffer.h/state->font.glyph_h;
 
     state->should_display_time_info = 1;
+
+    state->curr_program_mode = PROGRAM_MODE_EDITOR;
+    state->prev_program_mode = state->curr_program_mode;
   }
 
   { // NOTE: File Find

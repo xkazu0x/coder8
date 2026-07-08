@@ -111,7 +111,7 @@ internal u64 cstr32_len(u32 *cstr);
 
 #define str8_lit(s) str8_make((u8 *)(s), sizeof(s) - 1)
 #define str8_lit_comp(s) {(u8 *)(s), sizeof(s) - 1}
-#define str8_varg(s) (int)((s).size), ((s).data)
+#define str8_fmt(s) (int)((s).size), ((s).data)
 
 internal String8  str8_make(u8 *data, u64 size);
 internal String16 str16_make(u16 *data, u64 size);
