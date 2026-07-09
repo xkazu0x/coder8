@@ -6,78 +6,78 @@
 
 internal Arena *
 _arena_alloc(Arena_Params *params) {
-  u64 reserve_size = align_up_pow2(params->reserve_size, get_system_info()->page_size);
-  u64 commit_size = align_up_pow2(params->commit_size, get_system_info()->page_size);
-  void *base = params->optional_backing_buffer;
+  u64 res_size = align_up_pow2(params->res_size, get_system_info()->page_size);
+  u64 cmt_size = align_up_pow2(params->cmt_size, get_system_info()->page_size);
+  void *base = params->opt_back_buffer;
   if (!base) {
-    base = memory_reserve(reserve_size);
-    memory_commit(base, commit_size);
+    base = memory_reserve(res_size);
+    memory_commit(base, cmt_size);
   }
   Arena *arena = (Arena *)base;
   arena->prev = 0;
   arena->curr = arena;
   arena->flags = params->flags;
-  arena->res_size = params->reserve_size;
-  arena->cmt_size = params->commit_size;
+  arena->res_size = params->res_size;
+  arena->cmt_size = params->cmt_size;
   arena->base_pos = 0;
   arena->pos = ARENA_HEADER_SIZE;
-  arena->cmt = commit_size;
-  arena->res = reserve_size;
+  arena->cmt = cmt_size;
+  arena->res = res_size;
   return(arena);
 }
 
 internal void
 arena_release(Arena *arena) {
-  for (Arena *current = arena->curr, *prev = 0; current != 0; current = prev) {
-    prev = current->prev;
-    memory_release(current, current->res);
+  for (Arena *curr = arena->curr, *prev = 0; curr != 0; curr = prev) {
+    prev = curr->prev;
+    memory_release(curr, curr->res);
   }
 }
 
 internal void *
 arena_push(Arena *arena, u64 size, b32 zero) {
-  Arena *current = arena->curr;
-  u64 pos_pre = align_up_pow2(current->pos, ARENA_ALIGN);
+  Arena *curr = arena->curr;
+  u64 pos_pre = align_up_pow2(curr->pos, ARENA_ALIGN);
   u64 pos_pst = pos_pre + size;
 
   // NOTE: compute the size to zero
   u64 size_to_zero = 0;
   if (zero) {
-    size_to_zero = min(current->cmt, pos_pst) - pos_pre;
+    size_to_zero = min(curr->cmt, pos_pst) - pos_pre;
   }
 
   // NOTE: chain, if needed
-  if (current->res < pos_pst && !(arena->flags & ARENA_FLAG_NO_CHAIN)) {
-    u64 res_size = current->res_size;
-    u64 cmt_size = current->cmt_size;
+  if (curr->res < pos_pst && !(arena->flags & ARENA_FLAG_NO_CHAIN)) {
+    u64 res_size = curr->res_size;
+    u64 cmt_size = curr->cmt_size;
     if (size + ARENA_HEADER_SIZE > res_size) {
       res_size = align_up_pow2(size + ARENA_HEADER_SIZE, ARENA_ALIGN);
       cmt_size = align_up_pow2(size + ARENA_HEADER_SIZE, ARENA_ALIGN);
     }
-    Arena *new_block = arena_alloc(.reserve_size = res_size, .commit_size = cmt_size, .flags = current->flags);
-    new_block->base_pos = current->base_pos + current->res;
+    Arena *new_block = arena_alloc(.res_size = res_size, .cmt_size = cmt_size, .flags = curr->flags);
+    new_block->base_pos = curr->base_pos + curr->res;
     sll_stack_push_n(arena->curr, new_block, prev);
-    current = new_block;
-    pos_pre = align_up_pow2(current->pos, ARENA_ALIGN);
+    curr = new_block;
+    pos_pre = align_up_pow2(curr->pos, ARENA_ALIGN);
     pos_pst = pos_pre + size;
   }
 
   // NOTE: commit new pages, if needed
-  if (current->cmt < pos_pst) {
-    u64 cmt_pst_aligned = pos_pst + current->cmt_size - 1;
-    cmt_pst_aligned -= cmt_pst_aligned%current->cmt_size;
-    u64 cmt_pst_clamped = clamp_top(cmt_pst_aligned, current->res);
-    u64 cmt_size = cmt_pst_clamped - current->cmt;
-    u8 *cmt_ptr = (u8 *)current + current->cmt;
+  if (curr->cmt < pos_pst) {
+    u64 cmt_pst_aligned = pos_pst + curr->cmt_size - 1;
+    cmt_pst_aligned -= cmt_pst_aligned%curr->cmt_size;
+    u64 cmt_pst_clamped = clamp_top(cmt_pst_aligned, curr->res);
+    u64 cmt_size = cmt_pst_clamped - curr->cmt;
+    u8 *cmt_ptr = (u8 *)curr + curr->cmt;
     memory_commit(cmt_ptr, cmt_size);
-    current->cmt = cmt_pst_clamped;
+    curr->cmt = cmt_pst_clamped;
   }
 
   // NOTE: push onto current block
   void *result = 0;
-  if (current->cmt >= pos_pst) {
-    result = (u8 *)current + pos_pre;
-    current->pos = pos_pst;
+  if (curr->cmt >= pos_pst) {
+    result = (u8 *)curr + pos_pre;
+    curr->pos = pos_pst;
     if (size_to_zero != 0) {
       memory_zero(result, size_to_zero);
     }
@@ -88,23 +88,23 @@ arena_push(Arena *arena, u64 size, b32 zero) {
 
 internal u64
 arena_pos(Arena *arena) {
-  Arena *current = arena->curr;
-  u64 result = current->base_pos + current->pos;
+  Arena *curr = arena->curr;
+  u64 result = curr->base_pos + curr->pos;
   return(result);
 }
 
 internal void
 arena_pop_to(Arena *arena, u64 pos) {
   u64 big_pos = clamp_bot(ARENA_HEADER_SIZE, pos);
-  Arena *current = arena->curr;
-  for (Arena *prev = 0; current->base_pos >= big_pos; current = prev) {
-    prev = current->prev;
-    memory_release(current, current->res);
+  Arena *curr = arena->curr;
+  for (Arena *prev = 0; curr->base_pos >= big_pos; curr = prev) {
+    prev = curr->prev;
+    memory_release(curr, curr->res);
   }
-  arena->curr = current;
-  u64 new_pos = big_pos - current->base_pos;
-  assert_always(new_pos <= current->pos);
-  current->pos = new_pos;
+  arena->curr = curr;
+  u64 new_pos = big_pos - curr->base_pos;
+  assert_always(new_pos <= curr->pos);
+  curr->pos = new_pos;
 }
 
 internal void

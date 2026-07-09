@@ -15,9 +15,9 @@ enum {
 typedef struct Arena_Params Arena_Params;
 struct Arena_Params {
   Arena_Flags flags;
-  u64 reserve_size;
-  u64 commit_size;
-  void *optional_backing_buffer;
+  u64 res_size;
+  u64 cmt_size;
+  void *opt_back_buffer;
 };
 
 typedef struct Arena Arena;
@@ -42,12 +42,12 @@ struct Temp {
 ////////////////////////
 // NOTE: Arena Functions
 
-global const u64 arena_default_reserve_size = MB(64);
-global const u64 arena_default_commit_size = KB(64);
+global const u64 arena_default_res_size = MB(64);
+global const u64 arena_default_cmt_size = KB(64);
 global const Arena_Flags arena_default_flags = 0;
 
 // NOTE: arena creation/destruction
-#define arena_alloc(...) _arena_alloc(&(Arena_Params){.reserve_size = arena_default_reserve_size, .commit_size = arena_default_commit_size, .flags = arena_default_flags, __VA_ARGS__})
+#define arena_alloc(...) _arena_alloc(&(Arena_Params){.res_size = arena_default_res_size, .cmt_size = arena_default_cmt_size, .flags = arena_default_flags, __VA_ARGS__})
 internal Arena *_arena_alloc(Arena_Params *params);
 internal void   arena_release(Arena *arena);
 

@@ -14,12 +14,21 @@
 #pragma comment(lib, "winmm.lib")
 
 // TODO: CLEAN CODE. MINIMIZE CODE DUPLICATION
-// [x] rename file.
-// [x] save file to memory.
-// [-] load file from memory:
-//     > find a proper way to parse files and displaying lf/crlf.
-// [ ] fix cursor boundaries. normal mode should stop at the last letter, insert mode should stop past last letter.
-// [ ] add delete functionality and cursor movement with arrow keys.
+//
+// Editor: {
+//   [x] rename file.
+//   [x] save file to memory.
+//   [x] load file from memory.
+//   [ ] open multiple files.
+//   [ ] find opened file.
+//   [ ] find all files at root directory (including child directory).
+//   [ ] file explore (move between directories, create, delete and rename files).
+// }
+//
+// Cursor_Movement: {
+//   [ ] add delete functionality and cursor movement with arrow keys.
+//   [ ] fix cursor boundaries. normal mode should stop at the last letter, insert mode should stop past last letter.
+// }
 
 ///////////////
 // NOTE: Colors
@@ -459,28 +468,48 @@ open_file_path(String8 file_path) {
   reset_file();
   rename_file(file_path);
 
-  // NOTE: improve file loading from memory
-  // create lines with or without lf/crlf?
-  String8 data = data_from_file_path(scratch.arena, file_path);
-  if (data.size > 0) {
-    u8 *ptr = data.data;
-    u8 *opl = ptr + data.size;
+  String8 file_data = data_from_file_path(scratch.arena, file_path);
+  if (file_data.size > 0) {
+    u8 *ptr = file_data.data;
+    u8 *opl = ptr + file_data.size;
     for (; ptr < opl;) {
+
       u8 *first = ptr;
-      for (; ptr < opl; ptr += 1) {
-        if (*ptr == '\r') {
+      u8 *last = 0;
+
+      u8 c = *ptr;
+      switch (c) {
+        case '\r': {
           ptr += 1;
-        }
-        if (*ptr == '\n') {
-          break;
-        }
+          if (*ptr == '\n') {
+            ptr += 1;
+          }
+        } break;
+        case '\n': {
+          ptr += 1;
+        } break;
+        default: {
+          if (c != '\r' && c != '\n') {
+            for (; *ptr != '\r' && *ptr != '\n'; ptr += 1);
+            last = ptr;
+            if (*ptr == '\r') {
+              ptr += 1;
+            }
+            if (*ptr == '\n') {
+              ptr += 1;
+            }
+          }
+        } break;
       }
-      String8 s = str8_range(first, ptr);
+
       Line_Node *n = alloc_line_node();
-      line_fill_text(&n->v, s);
       dll_push_back(state->lines.first, state->lines.last, n);
       state->lines.count += 1;
-      ptr += 1;
+
+      if (last != 0) {
+        String8 s = str8_range(first, last);
+        line_fill_text(&n->v, s);
+      }
     }
   }
 

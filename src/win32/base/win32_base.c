@@ -356,7 +356,7 @@ w32_entry_point_caller(int argc, WCHAR **wargv) {
   }
 
   // NOTE: extract arguments
-  Arena *arg_arena = arena_alloc(.reserve_size = MB(1), .commit_size = KB(32));
+  Arena *arg_arena = arena_alloc(.res_size = MB(1), .cmt_size = KB(32));
   char **argv = push_array(arg_arena, char *, argc);
   for (int i = 0; i < argc; i += 1) {
     argv[i] = (char *)str8_from_16(arg_arena, str16_cstr((u16 *)wargv[i])).data;
