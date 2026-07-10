@@ -19,7 +19,7 @@
     [x] rename file.
     [x] save file to memory.
     [x] load file from memory.
-    [ ] open multiple files.
+    [x] open multiple files.
     [ ] find opened file.
     [ ] find all files at root directory (including child directory).
     [ ] file explore (move between directories, create, delete and rename files).
@@ -52,63 +52,6 @@ struct UI_Button {
   u32 fg1_color;
   u32 bg1_color;
   b32 is_active;
-};
-
-////////////////////////
-// NOTE: File Find Types
-
-typedef struct File_Find File_Find;
-struct File_Find {
-  String8 name;
-  u64 quality;
-  b32 is_hidden;
-  b32 is_directory;
-  b32 is_executable;
-};
-
-typedef struct File_Find_Node File_Find_Node;
-struct File_Find_Node {
-  File_Find_Node *next;
-  File_Find v;
-};
-
-typedef struct File_Find_List File_Find_List;
-struct File_Find_List {
-  File_Find_Node *first;
-  File_Find_Node *last;
-  u64 count;
-};
-
-typedef struct File_Find_Array File_Find_Array;
-struct File_Find_Array {
-  File_Find *data;
-  u64 count;
-};
-
-//////////////////////
-// NOTE: Console Types
-
-typedef enum Console_Command {
-  CONSOLE_COMMAND_CREATE_FILE,
-  CONSOLE_COMMAND_RENAME_FILE,
-  CONSOLE_COMMAND_OPEN_FILE,
-} Console_Command;
-
-typedef struct Console Console;
-struct Console {
-  Console_Command command;
-
-  u64 label_size;
-  u8 label_data[32];
-
-  u64 input_size;
-  u8 input_data[256];
-
-  s32 offset_x;
-  s32 offset_y;
-  s32 range0;
-  s32 range1;
-  s32 cursor;
 };
 
 ////////////////////////
@@ -183,6 +126,65 @@ struct File_Edit {
 };
 
 //////////////////////
+// NOTE: Console Types
+
+typedef enum Console_Command {
+  CONSOLE_COMMAND_CREATE_FILE,
+  CONSOLE_COMMAND_RENAME_FILE,
+  CONSOLE_COMMAND_OPEN_FILE,
+} Console_Command;
+
+typedef struct Console Console;
+struct Console {
+  Console_Command command;
+
+  u64 label_size;
+  u8 label_data[32];
+
+  u64 input_size;
+  u8 input_data[256];
+
+  s32 offset_x;
+  s32 offset_y;
+  s32 range0;
+  s32 range1;
+  s32 cursor;
+
+  b32 input_is_modified;
+};
+
+////////////////////////
+// NOTE: File Find Types
+
+typedef struct File_Find File_Find;
+struct File_Find {
+  String8 name;
+  u64 quality;
+  b32 is_hidden;
+  b32 is_directory;
+  b32 is_executable;
+};
+
+typedef struct File_Find_Node File_Find_Node;
+struct File_Find_Node {
+  File_Find_Node *next;
+  File_Find v;
+};
+
+typedef struct File_Find_List File_Find_List;
+struct File_Find_List {
+  File_Find_Node *first;
+  File_Find_Node *last;
+  u64 count;
+};
+
+typedef struct File_Find_Array File_Find_Array;
+struct File_Find_Array {
+  File_Find *data;
+  u64 count;
+};
+
+//////////////////////
 // NOTE: Program Types
 
 typedef enum Program_Mode {
@@ -224,11 +226,6 @@ struct Program_State {
   Program_Mode prev_program_mode;
   Program_Mode curr_program_mode;
 
-  ////////////////
-  // NOTE: Console
-
-  Console console;
-
   //////////////////
   // NOTE: File Edit
 
@@ -238,13 +235,19 @@ struct Program_State {
   File_Edit *first_free_file;
   File_Edit *curr_file;
 
+  ////////////////
+  // NOTE: Console
+
+  Console console;
+
   //////////////////
   // NOTE: File Find
 
   Arena *find_arena;
   File_Find_Array find_files;
   u64 total_find_file_count;
-  u64 selected_find_file_idx;
+
+  u64 find_curr_idx;
   s32 find_offset_x;
   s32 find_offset_y;
   s32 find_range_x0;
@@ -267,72 +270,6 @@ capped_write(u8 *dst_data, u64 dst_size, u64 dst_pos, void *src_data, u64 src_si
   u64 copy_size = min(free_space, src_size);
   memory_copy(dst_data+dst_pos, src_data, copy_size);
   return(copy_size);
-}
-
-//////////////////////////
-// NOTE: Console Functions
-
-internal void
-console_setup(Console *console, Console_Command command) {
-  console->command = command;
-
-  String8 label = {0};
-  switch (command) {
-    case CONSOLE_COMMAND_CREATE_FILE: {label = s("create file:");} break;
-    case CONSOLE_COMMAND_RENAME_FILE: {label = s("rename file:");} break;
-    case CONSOLE_COMMAND_OPEN_FILE:   {label = s("open file:");} break;
-  }
-
-  console->label_size = capped_write(console->label_data, array_count(console->label_data), 0, label.data, label.size);
-  console->input_size = 0;
-
-  console->offset_x = (s32)console->label_size;
-  console->offset_y = 1;
-  console->range0 = 0;
-  console->range1 = state->char_per_w - console->offset_x;
-  console->cursor = 0;
-}
-
-internal void
-console_input_chop(Console *console, u64 amt) {
-  u64 chop_size = clamp_top(amt, console->input_size);
-  console->input_size -= chop_size;
-}
-
-internal void
-console_input_attach(Console *console, String8 string) {
-  console->input_size += capped_write(console->input_data, array_count(console->input_data), console->input_size, string.data, string.size);
-}
-
-internal void
-console_input_replace(Console *console, String8 string) {
-  console->input_size = capped_write(console->input_data, array_count(console->input_data), console->input_size, string.data, string.size);
-}
-
-internal String8
-label_from_console(Console *console) {
-  String8 result = str8_make(console->label_data, console->label_size);
-  return(result);
-}
-
-internal String8
-input_from_console(Console *console) {
-  String8 result = str8_make(console->input_data, console->input_size);
-  return(result);
-}
-
-internal String8
-file_path_from_console_input(Arena *arena, Console *console) {
-  // TODO:
-  Temp scratch = scratch_begin(&arena, 1);
-  String8 path_rel = input_from_console(console);
-  String8 path_abs = str8_make(state->curr_file->path_data, state->curr_file->path_size);
-  String8 path = path_absolute_dst_from_relative_dst_src(scratch.arena, path_rel, path_abs);
-  String8_List list = str8_split_path(scratch.arena, path);
-  String_Join join = {.sep = s("/")};
-  String8 result = str8_list_join(arena, &list, &join);
-  scratch_end(scratch);
-  return(result);
 }
 
 ////////////////////////////
@@ -367,7 +304,7 @@ file_edit_release(File_Edit *file) {
 }
 
 internal Line_Node *
-line_alloc(File_Edit *file) {
+file_edit_line_alloc(File_Edit *file) {
   Line_Node *n = file->first_free_line;
   if (n != 0) {
     sll_stack_pop(file->first_free_line);
@@ -384,23 +321,24 @@ line_alloc(File_Edit *file) {
 }
 
 internal Line_Node *
-line_add(File_Edit *file) {
-  Line_Node *n = line_alloc(file);
+file_edit_line_add(File_Edit *file) {
+  Line_Node *n = file_edit_line_alloc(file);
   dll_push_back(file->lines.first, file->lines.last, n);
   file->lines.count += 1;
   return(n);
 }
 
 internal Line_Node *
-line_insert(File_Edit *file, Line_Node *p) {
-  Line_Node *n = line_alloc(file);
+file_edit_line_insert(File_Edit *file, Line_Node *p) {
+  Line_Node *n = file_edit_line_alloc(file);
   dll_insert(file->lines.first, file->lines.last, p, n);
   file->lines.count += 1;
+  file->is_modified = 1;
   return(n);
 }
 
 internal void
-line_remove(File_Edit *file, Line_Node *n) {
+file_edit_line_remove(File_Edit *file, Line_Node *n) {
   memory_decommit(n->v.data, n->v.cmt);
   n->v.cmt = 0;
   n->v.size = 0;
@@ -422,23 +360,6 @@ line_array_from_list(Arena *arena, Line_List *list) {
 }
 
 internal void
-line_char(File_Edit *file, Line_Node *n, u8 c) {
-  Line *line = &n->v;
-  assert_always(line->cmt < line->res_size);
-  if (line->size + 1 > line->cmt) {
-    u8 *cmt_ptr = line->data + line->cmt;
-    memory_commit(cmt_ptr, line->cmt_size);
-    line->cmt += line->cmt_size;
-  }
-  u64 amt = line->size - file->cursor_x;
-  u8 *src = line->data + file->cursor_x;
-  u8 *dst = src + 1;
-  memory_copy(dst, src, amt);
-  line->data[file->cursor_x] = c;
-  line->size += 1;
-}
-
-internal void
 line_fill(Line_Node *n, String8 string) {
   Line *line = &n->v;
   u64 copy_size = string.size;
@@ -454,6 +375,127 @@ line_fill(Line_Node *n, String8 string) {
   u8 *dst = line->data;
   memory_copy(dst, src, copy_size);
   line->size = copy_size;
+}
+
+internal void
+file_edit_line_insert_char(File_Edit *file, u8 c) {
+  Line_Node *n = file->curr_line;
+  assert_always(n->v.cmt < n->v.res_size);
+  if (n->v.size + 1 > n->v.cmt) {
+    u8 *cmt_ptr = n->v.data + n->v.cmt;
+    memory_commit(cmt_ptr, n->v.cmt_size);
+    n->v.cmt += n->v.cmt_size;
+  }
+  u64 amt = n->v.size - file->cursor_x;
+  u8 *src = n->v.data + file->cursor_x;
+  u8 *dst = src + 1;
+  memory_copy(dst, src, amt);
+  n->v.data[file->cursor_x] = c;
+  n->v.size += 1;
+  file->is_modified = 1;
+}
+
+internal b32
+file_edit_line_delete_char(File_Edit *file) {
+  Line_Node *n = file->curr_line;
+  b32 result = (file->cursor_x < n->v.size);
+  if (result) {
+    u64 copy_size = n->v.size - file->cursor_x + 1;
+    if (copy_size > 0) {
+      u8 *dst = n->v.data + file->cursor_x;
+      u8 *src = dst + 1;
+      memory_copy(dst, src, copy_size);
+    }
+    n->v.size -= 1;
+    file->is_modified = 1;
+  }
+  return(result);
+}
+
+internal b32
+file_edit_line_cursor_move_left(File_Edit *file) {
+  b32 result = (file->cursor_x > 0);
+  if (result) {
+    file->cursor_x -= 1;
+    file->pinned_x = file->cursor_x;
+    if (file->cursor_x < file->range_x0) {
+      file->range_x0 -= 1;
+      file->range_x1 -= 1;
+    }
+  }
+  return(result);
+}
+
+internal b32 
+file_edit_line_cursor_move_right(File_Edit *file) {
+  b32 result = (file->cursor_x < file->curr_line->v.size);
+  if (result) {
+    file->cursor_x += 1;
+    file->pinned_x = file->cursor_x;
+    if (file->cursor_x == file->range_x1) {
+      file->range_x0 += 1;
+      file->range_x1 += 1;
+    }
+  }
+  return(result);
+}
+
+internal b32
+file_edit_line_cursor_move_up(File_Edit *file) {
+  Line_Node *prev = file->curr_line->prev;
+  b32 result = (prev != 0);
+  if (result) {
+    file->curr_line = prev;
+    file->cursor_y -= 1;
+    if (file->cursor_y < file->range_y0) {
+      file->range_y0 -= 1;
+      file->range_y1 -= 1;
+    }
+  }
+  return(result);
+}
+
+internal b32
+file_edit_line_cursor_move_down(File_Edit *file) {
+  Line_Node *next = file->curr_line->next;
+  b32 result = (next != 0);
+  if (result) {
+    file->curr_line = next;
+    file->cursor_y += 1;
+    if (file->cursor_y == file->range_y1) {
+      file->range_y0 += 1;
+      file->range_y1 += 1;
+    }
+  }
+  return(result);
+}
+
+internal void
+file_edit_line_cursor_jump(File_Edit *file, u64 pos) {
+  pos = clamp_top(pos, file->curr_line->v.size);
+  file->cursor_x = (s32)pos;
+  if (file->cursor_x < file->range_x0) {
+    s32 sz = file->range_x0 - file->cursor_x;
+    file->range_x0 -= sz;
+    file->range_x1 -= sz;
+  }
+  else if (file->cursor_x + 1 > file->range_x1) {
+    s32 sz = file->cursor_x - file->range_x1 + 1;
+    file->range_x0 += sz;
+    file->range_x1 += sz;
+  }
+}
+
+internal void
+file_edit_line_cursor_jump_pinned(File_Edit *file) {
+  u64 pos = (file->pinned_x > file->curr_line->v.size) ? file->curr_line->v.size : file->pinned_x;
+  file_edit_line_cursor_jump(file, pos);
+}
+
+internal void
+file_edit_line_cursor_jump_and_pin(File_Edit *file, u64 pos) {
+  file_edit_line_cursor_jump(file, pos);
+  file->pinned_x = file->cursor_x;
 }
 
 internal void
@@ -494,7 +536,7 @@ internal File_Edit *
 create_file_edit(String8 file_path) {
   File_Edit *file = file_edit_alloc();
   file_edit_rename(file, file_path);
-  file->curr_line = line_add(file);
+  file->curr_line = file_edit_line_add(file);
   return(file);
 }
 
@@ -577,7 +619,7 @@ open_file_edit(String8 file_path) {
           }
         } break;
       }
-      Line_Node *line = line_add(file);
+      Line_Node *line = file_edit_line_add(file);
       if (last != 0) {
         String8 s = str8_range(first, last);
         line_fill(line, s);
@@ -590,9 +632,151 @@ open_file_edit(String8 file_path) {
   return(file);
 }
 
+//////////////////////////
+// NOTE: Console Functions
+
 internal void
-file_edit_end(File_Edit *file) {
-  file->prev_cursor_mode = file->curr_cursor_mode;
+console_setup(Console *console, Console_Command command) {
+  console->command = command;
+
+  String8 label = {0};
+  switch (command) {
+    case CONSOLE_COMMAND_CREATE_FILE: {label = s("create file:");} break;
+    case CONSOLE_COMMAND_RENAME_FILE: {label = s("rename file:");} break;
+    case CONSOLE_COMMAND_OPEN_FILE:   {label = s("open file:");} break;
+  }
+
+  console->label_size = capped_write(console->label_data, array_count(console->label_data), 0, label.data, label.size);
+  console->input_size = 0;
+
+  console->offset_x = (s32)console->label_size;
+  console->offset_y = 1;
+  console->range0 = 0;
+  console->range1 = state->char_per_w - console->offset_x;
+  console->cursor = 0;
+}
+
+internal b32
+console_input_insert_char(Console *console, u8 c) {
+  b32 result = (console->input_size < array_count(console->input_data));
+  if (result) {
+    u64 amt = console->input_size - console->cursor;
+    u8 *src = console->input_data + console->cursor;
+    u8 *dst = src + 1;
+    memory_copy(dst, src, amt);
+    console->input_data[console->cursor] = c;
+    console->input_size += 1;
+    console->input_is_modified = 1;
+  }
+  return(result);
+}
+
+internal b32
+console_input_delete_char(Console *console) {
+  b32 result = (console->cursor < console->input_size);
+  if (result) {
+    u64 copy_size = console->input_size - console->cursor + 1;
+    if (copy_size > 0) {
+      u8 *dst = console->input_data + console->cursor;
+      u8 *src = dst + 1;
+      memory_copy(dst, src, copy_size);
+    }
+    console->input_size -= 1;
+    console->input_is_modified = 1;
+  }
+  return(result);
+}
+
+internal void
+console_input_chop(Console *console, u64 chop_size) {
+  chop_size = clamp_top(chop_size, console->input_size);
+  u64 copy_size = console->input_size - console->cursor;
+  if (copy_size > 0) {
+    u8 *src = console->input_data + console->cursor;
+    u8 *dst = src - chop_size;
+    memory_copy(dst, src, copy_size);
+  }
+  console->input_size -= chop_size;
+  console->input_is_modified = 1;
+}
+
+internal void
+console_input_insert(Console *console, String8 string) {
+  u64 free_space = array_count(console->input_data) - console->input_size;
+  u64 fill_size = clamp_top(string.size, free_space);
+  if (fill_size > 0) {
+    u64 copy_size = console->input_size - console->cursor;
+    if (copy_size > 0) {
+      u8 *src = console->input_data + console->cursor;
+      u8 *dst = src + fill_size;
+      memory_copy(dst, src, copy_size);
+    }
+    u8 *src = string.data;
+    u8 *dst = console->input_data + console->cursor;
+    memory_copy(dst, src, fill_size);
+    console->input_size += fill_size;
+    console->input_is_modified = 1;
+  }
+}
+
+internal void
+console_input_replace(Console *console, String8 string) {
+  console->input_size = capped_write(console->input_data, array_count(console->input_data), console->input_size, string.data, string.size);
+  console->input_is_modified = 1;
+}
+
+internal b32
+console_input_cursor_move_left(Console *console) {
+  b32 result = (console->cursor > 0);
+  if (result) {
+    console->cursor -= 1;
+    if (console->cursor < console->range0) {
+      console->range0 -= 1;
+      console->range1 -= 1;
+    }
+  }
+  return(result);
+}
+
+internal b32
+console_input_cursor_move_right(Console *console) {
+  b32 result = (console->cursor < console->input_size);
+  if (result) {
+    console->cursor += 1;
+    if (console->cursor == console->range1) {
+      console->range0 += 1;
+      console->range1 += 1;
+    }
+  }
+  return(result);
+}
+
+internal void
+console_input_cursor_jump(Console *console, u64 pos) {
+  pos = clamp_top(pos, console->input_size);
+  console->cursor = (s32)pos;
+  if (console->cursor < console->range0) {
+    s32 sz = console->range0 - console->cursor;
+    console->range0 -= sz;
+    console->range1 -= sz;
+  }
+  else if (console->cursor + 1 > console->range1) {
+    s32 sz = console->cursor - console->range1 + 1;
+    console->range0 += sz;
+    console->range1 += sz;
+  }
+}
+
+internal String8
+label_from_console(Console *console) {
+  String8 result = str8_make(console->label_data, console->label_size);
+  return(result);
+}
+
+internal String8
+input_from_console(Console *console) {
+  String8 result = str8_make(console->input_data, console->input_size);
+  return(result);
 }
 
 ////////////////////////////
@@ -626,6 +810,32 @@ file_find_list_sort_by_quality(File_Find_List *list) {
   }
 }
 
+internal b32
+string_search_match(String8 string, String8 search, u64 *out_quality) {
+  b32 is_match = 1;
+  u8 *a_ptr = search.data;
+  u8 *a_opl = a_ptr + search.size;
+  u8 *b_ptr = string.data;
+  u8 *b_opl = b_ptr + string.size;
+  for (; a_ptr < a_opl; a_ptr += 1) {
+    if (b_ptr < b_opl) {
+      for (;;) {
+        if (*a_ptr == *b_ptr++) {
+          *out_quality = b_ptr - string.data;
+          break;
+        }
+        if (b_ptr == b_opl) {
+          is_match = 0;
+          break;
+        }
+      }
+    } else {
+      is_match = 0;
+    }
+  }
+  return(is_match);
+}
+
 internal void
 find_files(void) {
   Temp scratch = scratch_begin(0, 0);
@@ -633,8 +843,8 @@ find_files(void) {
   arena_clear(state->find_arena);
   memory_zero_struct(&state->find_files);
   state->total_find_file_count = 0;
-  state->selected_find_file_idx = 0;
 
+  state->find_curr_idx = 0;
   state->find_offset_x = 0;
   state->find_offset_y = 2;
   state->find_range_x0 = 0;
@@ -642,7 +852,7 @@ find_files(void) {
   state->find_range_x1 = state->char_per_w - state->find_offset_x;
   state->find_range_y1 = state->char_per_h - state->find_offset_y;
 
-  String8 input = str8_make(state->console.input_data, state->console.input_size);
+  String8 input = input_from_console(&state->console);
   String8 input_path = str8_chop_past_last_slash(input);
   String8 input_find = str8_skip_last_slash(input);
 
@@ -656,46 +866,21 @@ find_files(void) {
     f.name = info.name;
     f.is_hidden = (info.props.flags & FILE_PROPERTY_FLAG_IS_HIDDEN);
     f.is_directory = (info.props.flags & FILE_PROPERTY_FLAG_IS_DIRECTORY);
+    if (f.name.data[0] == '.') f.is_hidden = 1;
 
     File_Find_List *list = 0;
-    if (f.name.data[0] == '.') {
-      f.is_hidden = 1;
-    }
     if (f.is_directory) {
-      list = &directories;
       f.name = str8_cat(scratch.arena, f.name, s("/"));
-    }
-    else {
-      list = &files;
+      list = &directories;
+    } else {
       if (str8_ends_with(f.name, s("exe")) || str8_ends_with(f.name, s("bat"))) {
         f.name = str8_cat(scratch.arena, f.name, s("*"));
         f.is_executable = 1;
       }
+      list = &files;
     }
 
-    b32 is_match = 1;
-    u8 *a_ptr = input_find.data;
-    u8 *a_opl = a_ptr + input_find.size;
-    u8 *b_ptr = f.name.data;
-    u8 *b_opl = b_ptr + f.name.size;
-    for (; a_ptr < a_opl; a_ptr += 1) {
-      if (b_ptr < b_opl) {
-        for (;;) {
-          if (*a_ptr == *b_ptr++) {
-            f.quality = b_ptr - f.name.data;
-            break;
-          }
-          if (b_ptr == b_opl) {
-            is_match = 0;
-            break;
-          }
-        }
-      } else {
-        is_match = 0;
-      }
-    }
-
-    if (is_match) {
+    if (string_search_match(f.name, input_find, &f.quality)) {
       file_find_list_push(scratch.arena, list, f);
     }
 
@@ -710,34 +895,45 @@ find_files(void) {
     state->find_files.count = directories.count + files.count;
     state->find_files.data = push_array(state->find_arena, File_Find, state->find_files.count);
     u64 i = 0;
-    for_each_node(File_Find_Node, n, directories.first) {
+    for (File_Find_Node *n = directories.first; n != 0; n = n->next, i += 1) {
       state->find_files.data[i] = n->v;
       state->find_files.data[i].name = str8_copy(state->find_arena, n->v.name);
-      i += 1;
     }
-    for_each_node(File_Find_Node, n, files.first) {
+    for (File_Find_Node *n = files.first; n != 0; n = n->next, i += 1) {
       state->find_files.data[i] = n->v;
       state->find_files.data[i].name = str8_copy(state->find_arena, n->v.name);
-      i += 1;
     }
   }
 
   scratch_end(scratch);
 }
 
+internal String8
+absolute_file_path_from_relative_console_input(Arena *arena) {
+  Temp scratch = scratch_begin(&arena, 1);
+  String8 path_rel = input_from_console(&state->console);
+  String8 path_abs = str8_make(state->curr_file->path_data, state->curr_file->path_size);
+  String8 path = path_absolute_dst_from_relative_dst_src(scratch.arena, path_rel, path_abs);
+  String8_List list = str8_split_path(scratch.arena, path);
+  String_Join join = {.sep = s("/")};
+  String8 result = str8_list_join(arena, &list, &join);
+  scratch_end(scratch);
+  return(result);
+}
+
 ////////////////////////////////
 // NOTE: Handle Events Functions
 
 internal void
-handle_window_event(WM_Window window, WM_Event *event, b32 *should_quit) {
+handle_window_event(WM_Event *event, b32 *should_quit) {
   switch (event->type) {
     case WM_EVENT_TYPE_WINDOW_CLOSE: {
       *should_quit = 1;
     } break;
     case WM_EVENT_TYPE_PRESS: {
       if (!event->is_repeat && event->key == WM_KEY_F11) {
-        b32 is_fullscreen = wm_window_is_fullscreen(window);
-        wm_window_set_fullscreen(window, !is_fullscreen);
+        b32 is_fullscreen = wm_window_is_fullscreen(state->window);
+        wm_window_set_fullscreen(state->window, !is_fullscreen);
       }
     } break;
   }
@@ -763,22 +959,37 @@ file_edit_handle_generic_event(File_Edit *file, WM_Event *event) {
       }
 
       if (event->key == WM_KEY_HOME) {
-        file->cursor_x = 0;
-        file->pinned_x = file->cursor_x;
-        if (file->cursor_x < file->range_x0) {
-          s32 sz = file->range_x0 - file->cursor_x;
-          file->range_x0 -= sz;
-          file->range_x1 -= sz;
-        }
+        file_edit_line_cursor_jump(file, 0);
       }
 
       if (event->key == WM_KEY_END) {
-        file->cursor_x = (s32)file->curr_line->v.size;
-        file->pinned_x = file->cursor_x;
-        if (file->cursor_x + 1 > file->range_x1) {
-          s32 sz = file->cursor_x - file->range_x1 + 1;
-          file->range_x0 += sz;
-          file->range_x1 += sz;
+        file_edit_line_cursor_jump(file, file->curr_line->v.size);
+      }
+
+      if (event->key == WM_KEY_LEFT) {
+        file_edit_line_cursor_move_left(file);
+      }
+
+      if (event->key == WM_KEY_RIGHT) {
+        file_edit_line_cursor_move_right(file);
+      }
+
+      if (event->key == WM_KEY_UP) {
+        if (file_edit_line_cursor_move_up(file)) {
+          file_edit_line_cursor_jump_pinned(file);
+        }
+      }
+
+      if (event->key == WM_KEY_DOWN) {
+        if (file_edit_line_cursor_move_down(file)) {
+          file_edit_line_cursor_jump_pinned(file);
+        }
+      }
+
+      if (event->key == WM_KEY_DELETE) {
+        if (!file_edit_line_delete_char(file)) {
+          file_edit_line_cursor_move_left(file);
+          file_edit_line_delete_char(file);
         }
       }
     } break;
@@ -803,26 +1014,23 @@ file_edit_handle_normal_mode_event(File_Edit *file, WM_Event *event) {
       }
 
       if (event->key == WM_KEY_S && event->modifiers & WM_MODIFIERS_SHIFT) {
-        if (file->name_size > 0) {
-          save_file_edit(file);
-        } else {
+        if (file->name_size == 0) {
           console_setup(&state->console, CONSOLE_COMMAND_RENAME_FILE);
           state->curr_program_mode = PROGRAM_MODE_CONSOLE;
+        } else {
+          save_file_edit(file);
         }
       }
 
       if (event->key == WM_KEY_F && event->modifiers & WM_MODIFIERS_SHIFT) {
         Console *console = &state->console;
         console_setup(console, CONSOLE_COMMAND_OPEN_FILE);
+
         String8 path = path_from_file_edit(file);
         console_input_replace(console, path);
-        console->cursor = (s32)console->input_size;
-        if (console->cursor + 1 > console->range1) {
-          s32 sz = console->cursor - console->range1 + 1;
-          console->range0 += sz;
-          console->range1 += sz;
-        }
+        console_input_cursor_jump(console, console->input_size);
         find_files();
+
         state->curr_program_mode = PROGRAM_MODE_CONSOLE;
       }
 
@@ -830,211 +1038,74 @@ file_edit_handle_normal_mode_event(File_Edit *file, WM_Event *event) {
       // NOTE: Cursor Mode
 
       if (event->key == WM_KEY_I) {
-        file->curr_cursor_mode = CURSOR_MODE_INSERT;
         if (event->modifiers & WM_MODIFIERS_SHIFT) {
-          file->cursor_x = 0;
-          file->pinned_x = file->cursor_x;
-          if (file->cursor_x < file->range_x0) {
-            s32 sz = file->range_x0 - file->cursor_x;
-            file->range_x0 -= sz;
-            file->range_x1 -= sz;
-          }
+          file_edit_line_cursor_jump_and_pin(file, 0);
         }
+        file->curr_cursor_mode = CURSOR_MODE_INSERT;
       }
 
       if (event->key == WM_KEY_A) {
-        file->curr_cursor_mode = CURSOR_MODE_INSERT;
         if (event->modifiers & WM_MODIFIERS_SHIFT) {
-          file->cursor_x = (s32)file->curr_line->v.size;
-          file->pinned_x = file->cursor_x;
-          if (file->cursor_x + 1 > file->range_x1) {
-            s32 sz = file->cursor_x - file->range_x1 + 1;
-            file->range_x0 += sz;
-            file->range_x1 += sz;
-          }
+          file_edit_line_cursor_jump_and_pin(file, file->curr_line->v.size);
         } else {
-          if (file->cursor_x < file->curr_line->v.size) {
-            file->cursor_x += 1;
-            file->pinned_x = file->cursor_x;
-            if (file->cursor_x == file->range_x1) {
-              file->range_x0 += 1;
-              file->range_x1 += 1;
-            }
-          }
+          file_edit_line_cursor_move_right(file);
         }
+        file->curr_cursor_mode = CURSOR_MODE_INSERT;
       }
 
       if (event->key == WM_KEY_O) {
-        file->curr_cursor_mode = CURSOR_MODE_INSERT;
         if (event->modifiers & WM_MODIFIERS_SHIFT) {
-          file->curr_line = line_insert(file, file->curr_line->prev);
+          file->curr_line = file_edit_line_insert(file, file->curr_line->prev);
         } else {
-          file->curr_line = line_insert(file, file->curr_line);
-          file->cursor_y += 1;
-          if (file->cursor_y == file->range_y1) {
-            file->range_y0 += 1;
-            file->range_y1 += 1;
-          }
+          file_edit_line_insert(file, file->curr_line);
+          file_edit_line_cursor_move_down(file);
         }
-        file->cursor_x = 0;
-        file->pinned_x = file->cursor_x;
-        file->range_x0 = 0;
-        file->range_x1 = state->char_per_w - file->offset_x;
+        file_edit_line_cursor_jump_and_pin(file, 0);
+        file->curr_cursor_mode = CURSOR_MODE_INSERT;
       }
 
       ////////////////////////
       // NOTE: Cursor Movement
 
       if (event->key == WM_KEY_H) {
-        if (file->cursor_x > 0) {
-          file->cursor_x -= 1;
-          file->pinned_x = file->cursor_x;
-          if (file->cursor_x < file->range_x0) {
-            file->range_x0 -= 1;
-            file->range_x1 -= 1;
-          }
-        }
+        file_edit_line_cursor_move_left(file);
       }
 
       if (event->key == WM_KEY_L) {
-        if (file->cursor_x < file->curr_line->v.size) {
-          file->cursor_x += 1;
-          file->pinned_x = file->cursor_x;
-          if (file->cursor_x == file->range_x1) {
-            file->range_x0 += 1;
-            file->range_x1 += 1;
-          }
-        }
+        file_edit_line_cursor_move_right(file);
       }
 
       if (event->key == WM_KEY_K) {
-        Line_Node *prev = file->curr_line->prev;
-        if (prev != 0) {
-          file->curr_line = prev;
-          file->cursor_y -= 1;
-          if (file->cursor_y < file->range_y0) {
-            file->range_y0 -= 1;
-            file->range_y1 -= 1;
-          }
-
-          if (file->pinned_x > prev->v.size) {
-            file->cursor_x = (s32)prev->v.size;
-          } else {
-            file->cursor_x = file->pinned_x;
-          }
-
-          if (file->cursor_x < file->range_x0) {
-            s32 sz = file->range_x0 - file->cursor_x;
-            file->range_x0 -= sz;
-            file->range_x1 -= sz;
-          }
-          else if (file->cursor_x + 1 > file->range_x1) {
-            s32 sz = file->cursor_x - file->range_x1 + 1;
-            file->range_x0 += sz;
-            file->range_x1 += sz;
-          }
+        if (file_edit_line_cursor_move_up(file)) {
+          file_edit_line_cursor_jump_pinned(file);
         }
       }
 
       if (event->key == WM_KEY_J) {
-        Line_Node *next = file->curr_line->next;
-        if (next != 0) {
-          file->curr_line = next;
-          file->cursor_y += 1;
-          if (file->cursor_y == file->range_y1) {
-            file->range_y0 += 1;
-            file->range_y1 += 1;
-          }
-
-          if (file->pinned_x > next->v.size) {
-            file->cursor_x = (s32)next->v.size;
-          } else {
-            file->cursor_x = file->pinned_x;
-          }
-
-          if (file->cursor_x < file->range_x0) {
-            s32 sz = file->range_x0 - file->cursor_x;
-            file->range_x0 -= sz;
-            file->range_x1 -= sz;
-          }
-          else if (file->cursor_x + 1 > file->range_x1) {
-            s32 sz = file->cursor_x - file->range_x1 + 1;
-            file->range_x0 += sz;
-            file->range_x1 += sz;
-          }
+        if (file_edit_line_cursor_move_down(file)) {
+          file_edit_line_cursor_jump_pinned(file);
         }
       }
 
       if (event->key == WM_KEY_SPACE) {
-        Line_Node *n = file->curr_line;
-        if (file->cursor_x < n->v.size) {
-          file->cursor_x += 1;
-          file->pinned_x = file->cursor_x;
-          if (file->cursor_x == file->range_x1) {
-            file->range_x0 += 1;
-            file->range_x1 += 1;
-          }
-        } else {
-          Line_Node *next = n->next;
-          if (next != 0) {
-            file->curr_line = next;
-            file->cursor_x = 0;
-            file->pinned_x = file->cursor_x;
-            file->range_x0 = 0;
-            file->range_x1 = state->char_per_w - file->offset_x;
-            file->cursor_y += 1;
-            if (file->cursor_y == file->range_y1) {
-              file->range_y0 += 1;
-              file->range_y1 += 1;
-            }
+        if (!file_edit_line_cursor_move_right(file)) {
+          if (file_edit_line_cursor_move_down(file)) {
+            file_edit_line_cursor_jump_and_pin(file, 0);
           }
         }
       }
 
       if (event->key == WM_KEY_BACKSPACE) {
-        if (file->cursor_x > 0) {
-          file->cursor_x -= 1;
-          file->pinned_x = file->cursor_x;
-          if (file->cursor_x < file->range_x0) {
-            file->range_x0 -= 1;
-            file->range_x1 -= 1;
-          }
-        } else {
-          Line_Node *prev = file->curr_line->prev;
-          if (prev != 0) {
-            file->curr_line = prev;
-            file->cursor_x = (s32)prev->v.size;
-            file->pinned_x = file->cursor_x;
-            if (file->cursor_x + 1 > file->range_x1) {
-              s32 sz = file->cursor_x - file->range_x1 + 1;
-              file->range_x0 += sz;
-              file->range_x1 += sz;
-            }
-            file->cursor_y -= 1;
-            if (file->cursor_y < file->range_y0) {
-              file->range_y0 -= 1;
-              file->range_y1 -= 1;
-            }
+        if (!file_edit_line_cursor_move_left(file)) {
+          if (file_edit_line_cursor_move_up(file)) {
+            file_edit_line_cursor_jump_and_pin(file, file->curr_line->v.size);
           }
         }
       }
 
       if (event->key == WM_KEY_RETURN) {
-        Line_Node *next = file->curr_line->next;
-        if (next != 0) {
-          file->curr_line = next;
-          file->cursor_x = 0;
-          file->pinned_x = file->cursor_x;
-          if (file->cursor_x < file->range_x0) {
-            s32 sz = file->range_x0 - file->cursor_x;
-            file->range_x0 -= sz;
-            file->range_x1 -= sz;
-          }
-          file->cursor_y += 1;
-          if (file->cursor_y == file->range_y1) {
-            file->range_y0 += 1;
-            file->range_y1 += 1;
-          }
+        if (file_edit_line_cursor_move_down(file)) {
+          file_edit_line_cursor_jump_and_pin(file, 0);
         }
       }
 
@@ -1042,20 +1113,9 @@ file_edit_handle_normal_mode_event(File_Edit *file, WM_Event *event) {
       // NOTE: Delete Foward
 
       if (event->key == WM_KEY_X) {
-        Line_Node *n = file->curr_line;
-        if (n->v.size > 0) {
-          if (file->cursor_x < n->v.size) {
-            u64 amt = n->v.size - file->cursor_x + 1;
-            u8 *src = n->v.data + file->cursor_x + 1;
-            u8 *dst = src - 1;
-            memory_copy(dst, src, amt);
-          } else {
-            if (file->cursor_x > 0) {
-              file->cursor_x -= 1;
-            }
-          }
-          n->v.size -= 1;
-          file->is_modified = 1;
+        if (!file_edit_line_delete_char(file)) {
+          file_edit_line_cursor_move_left(file);
+          file_edit_line_delete_char(file);
         }
       }
     } break;
@@ -1070,113 +1130,71 @@ file_edit_handle_insert_mode_event(File_Edit *file, WM_Event *event) {
       // NOTE: Cursor Mode
 
       if (event->key == WM_KEY_ESC) {
+        file_edit_line_cursor_move_left(file);
         file->curr_cursor_mode = CURSOR_MODE_NORMAL;
-        if (file->cursor_x > 0) {
-          file->cursor_x -= 1;
-        }
       }
 
       ////////////////////
       // NOTE: Modify File
 
-      if (event->key == WM_KEY_BACKSPACE) {
-        Line_Node *n = file->curr_line;
-        if (n->v.size > 0) {
-          if (file->cursor_x > 0) {
-            u64 amt = n->v.size - file->cursor_x;
-            u8 *src = n->v.data + file->cursor_x;
-            u8 *dst = src - 1;
-            memory_copy(dst, src, amt);
-            n->v.size -= 1;
-            file->cursor_x -= 1;
-            file->pinned_x = file->cursor_x;
-            if (file->cursor_x < file->range_x0) {
-              file->range_x0 -= 1;
-              file->range_x1 -= 1;
-            }
-            file->is_modified = 1;
+      if (event->key == WM_KEY_TAB) {
+        if (file->prev_cursor_mode == CURSOR_MODE_INSERT) {
+          u64 space_count = 2 - (file->cursor_x%2);
+          for (u64 i = 0; i < space_count; i += 1) {
+            file_edit_line_insert_char(file, ' ');
+            file_edit_line_cursor_move_right(file);
           }
+        }
+      }
+
+      if (event->key == WM_KEY_BACKSPACE) {
+        if (file_edit_line_cursor_move_left(file)) {
+          file_edit_line_delete_char(file);
         } else {
-          if (n != file->lines.first) {
-            Line_Node *prev = n->prev;
-            line_remove(file, n);
-            file->curr_line = prev;
-            file->cursor_x = (s32)prev->v.size;
-            file->pinned_x = file->cursor_x;
-            if (file->cursor_x + 1 > file->range_x1) {
-              s32 sz = file->cursor_x - file->range_x1 + 1;
-              file->range_x0 += sz;
-              file->range_x1 += sz;
+          // TODO: attach curr line contents at the end of prev line.
+          if (file->curr_line->v.size == 0) {
+            if (file_edit_line_cursor_move_up(file)) {
+              file_edit_line_cursor_jump_and_pin(file, file->curr_line->v.size);
+              file_edit_line_remove(file, file->curr_line->next);
             }
-            file->cursor_y -= 1;
-            if (file->cursor_y < file->range_y0) {
-              file->range_y0 -= 1;
-              file->range_y1 -= 1;
-            }
-            file->is_modified = 1;
           }
         }
       }
 
       if (event->key == WM_KEY_RETURN) {
-        file->curr_line = line_insert(file, file->curr_line);
-        file->cursor_x = 0;
-        file->pinned_x = file->cursor_x;
-        file->range_x0 = 0;
-        file->range_x1 = state->char_per_w - file->offset_x;
-        file->cursor_y += 1;
-        if (file->cursor_y == file->range_y1) {
-          file->range_y0 += 1;
-          file->range_y1 += 1;
-        }
-        file->is_modified = 1;
-      }
-
-      if (event->key == WM_KEY_TAB) {
-        u64 space_count = 2 - (file->cursor_x%2);
-        for (u64 i = 0; i < space_count; i += 1) {
-          line_char(file, file->curr_line, ' ');
-          file->cursor_x += 1;
-          file->pinned_x = file->cursor_x;
-          if (file->cursor_x == file->range_x1) {
-            file->range_x0 += 1;
-            file->range_x1 += 1;
-          }
-        }
-        file->is_modified = 1;
+        file_edit_line_insert(file, file->curr_line);
+        file_edit_line_cursor_move_down(file);
+        file_edit_line_cursor_jump_and_pin(file, 0);
       }
     } break;
 
     case WM_EVENT_TYPE_TEXT_INPUT: {
       if (file->prev_cursor_mode == CURSOR_MODE_INSERT) {
         u8 c = correct_slash_from_char((u8)event->character);
-        line_char(file, file->curr_line, c);
-        file->cursor_x += 1;
-        file->pinned_x = file->cursor_x;
-        if (file->cursor_x == file->range_x1) {
-          file->range_x0 += 1;
-          file->range_x1 += 1;
-        }
-        file->is_modified = 1;
+        file_edit_line_insert_char(file, c);
+        file_edit_line_cursor_move_right(file);
       }
     } break;
   }
 }
 
 internal void
-handle_file_edit_event(File_Edit *file, WM_Event *event) {
+handle_file_edit_event(WM_Event *event) {
+  File_Edit *file = state->curr_file;
   file_edit_handle_generic_event(file, event);
-  if (file->curr_cursor_mode == CURSOR_MODE_NORMAL) {
-    file_edit_handle_normal_mode_event(file, event);
-  }
-  else if (file->curr_cursor_mode == CURSOR_MODE_INSERT) {
-    file_edit_handle_insert_mode_event(file, event);
+  switch (file->curr_cursor_mode) {
+    case CURSOR_MODE_NORMAL: {
+      file_edit_handle_normal_mode_event(file, event);
+    } break;
+    case CURSOR_MODE_INSERT: {
+      file_edit_handle_insert_mode_event(file, event);
+    } break;
   }
 }
 
 internal void
-handle_console_event(Console *console, WM_Event *event) {
-  b32 is_modified = 0;
+handle_console_event(WM_Event *event) {
+  Console *console = &state->console;
 
   switch (event->type) {
     case WM_EVENT_TYPE_PRESS: {
@@ -1192,9 +1210,8 @@ handle_console_event(Console *console, WM_Event *event) {
           case CONSOLE_COMMAND_CREATE_FILE: {
             if (console->input_size > 0) {
               Temp scratch = scratch_begin(0, 0);
-              String8 file_path = file_path_from_console_input(scratch.arena, console);
-              File_Edit *file = create_file_edit(file_path);
-              state->curr_file = file;
+              String8 file_path = absolute_file_path_from_relative_console_input(scratch.arena);
+              state->curr_file = create_file_edit(file_path);
               scratch_end(scratch);
             }
             state->curr_program_mode = PROGRAM_MODE_EDITOR;
@@ -1203,7 +1220,7 @@ handle_console_event(Console *console, WM_Event *event) {
           case CONSOLE_COMMAND_RENAME_FILE: {
             if (console->input_size > 0) {
               Temp scratch = scratch_begin(0, 0);
-              String8 file_path = file_path_from_console_input(scratch.arena, console);
+              String8 file_path = absolute_file_path_from_relative_console_input(scratch.arena);
               rename_file_edit(state->curr_file, file_path);
               scratch_end(scratch);
             }
@@ -1212,25 +1229,38 @@ handle_console_event(Console *console, WM_Event *event) {
 
 
           case CONSOLE_COMMAND_OPEN_FILE: {
-            File_Find find_file = state->find_files.data[state->selected_find_file_idx];
-            String8 input = input_from_console(console);
-            String8 input_find = str8_skip_last_slash(input);
-            console_input_chop(console, input_find.size);
-            console_input_attach(console, find_file.name);
-            console->cursor = (s32)console->input_size;
-            if (console->cursor + 1 > console->range1) {
-              s32 sz = console->cursor - console->range1 + 1;
-              console->range0 += sz;
-              console->range1 += sz;
-            }
-            is_modified = 1;
-            if (!find_file.is_directory) {
+            File_Find find_file = state->find_files.data[state->find_curr_idx];
+            if (find_file.is_directory) {
+              String8 input = input_from_console(console);
+              String8 input_find = str8_skip_last_slash(input);
+              console_input_cursor_jump(console, console->input_size);
+              console_input_chop(console, input_find.size);
+              console_input_cursor_jump(console, console->input_size);
+              console_input_insert(console, find_file.name);
+              console_input_cursor_jump(console, console->input_size);
+            } else {
               if (find_file.is_executable) find_file.name.size -= 1;
               Temp scratch = scratch_begin(0, 0);
-              String8 file_path = file_path_from_console_input(scratch.arena, console);
-              File_Edit *file = open_file_edit(file_path);
-              state->curr_file = file;
-              state->curr_program_mode = PROGRAM_MODE_EDITOR;
+
+              {
+                String8 input = input_from_console(console);
+                String8 input_find = str8_skip_last_slash(input);
+                console_input_cursor_jump(console, console->input_size);
+                console_input_chop(console, input_find.size);
+              }
+
+              {
+                String8 input = input_from_console(console);
+                Path_Style style = path_style_from_str8(input);
+                String8_List list = str8_split_path(scratch.arena, input);
+                str8_path_list_resolve_dots_in_place(&list, style);
+                str8_list_push(scratch.arena, &list, find_file.name);
+                String_Join join = {.sep = s("/")};
+                String8 file_path = str8_list_join(scratch.arena, &list, &join);
+                state->curr_file = open_file_edit(file_path);
+                state->curr_program_mode = PROGRAM_MODE_EDITOR;
+              }
+
               scratch_end(scratch);
             }
           } break;
@@ -1244,74 +1274,42 @@ handle_console_event(Console *console, WM_Event *event) {
         if (console->cursor > 0) {
           if (event->modifiers & WM_MODIFIERS_CTRL) {
             u8 *ptr = console->input_data + console->cursor - 1;
-            if (*ptr == '/') ptr -= 1;
-            for (; ptr >= console->input_data; ptr -= 1) {
-              if (*ptr == '/') {
-                break;
+            if (ptr != 0) {
+              if (*ptr == '/') ptr -= 1;
+              for (; ptr >= console->input_data; ptr -= 1) {
+                if (*ptr == '/') {
+                  break;
+                }
               }
             }
             u64 chop_size = console->input_data + console->cursor - (ptr + 1);
-            u64 copy_size = console->input_size - console->cursor;
-            u8 *src = console->input_data + console->cursor;
-            u8 *dst = src - chop_size;
-            memory_copy(dst, src, copy_size);
-            console->input_size -= chop_size;
-            console->cursor -= (s32)chop_size;
-            if (console->cursor < console->range0) {
-              s32 sz = console->range0 - console->cursor;
-              console->range0 -= sz;
-              console->range1 -= sz;
-            }
+            console_input_chop(console, chop_size);
+            console_input_cursor_jump(console, console->cursor - chop_size);
           } else {
-            u64 amt = console->input_size - console->cursor;
-            u8 *src = console->input_data + console->cursor;
-            u8 *dst = src - 1;
-            memory_copy(dst, src, amt);
-            console->input_size -= 1;
-            console->cursor -= 1;
-            if (console->cursor < console->range0) {
-              console->range0 -= 1;
-              console->range1 -= 1;
+            if (console_input_cursor_move_left(console)) {
+              console_input_delete_char(console);
             }
           }
-          is_modified = 1;
         }
       }
 
       if (event->key == WM_KEY_DELETE) {
-        if (console->input_size > 0) {
-          if (console->cursor < console->input_size) {
-            u64 amt = console->input_size - console->cursor + 1;
-            u8 *src = console->input_data + console->cursor + 1;
-            u8 *dst = src - 1;
-            memory_copy(dst, src, amt);
-          }
-          else if (console->cursor > 0) {
-            console->cursor -= 1;
-            if (console->cursor < console->range0) {
-              console->range0 -= 1;
-              console->range1 -= 1;
-            }
-          }
-          console->input_size -= 1;
-          is_modified = 1;
+        if (!console_input_delete_char(console)) {
+          console_input_cursor_move_left(console);
+          console_input_delete_char(console);
         }
       }
 
       if (!event->is_repeat && event->key == WM_KEY_TAB) {
         if (state->find_files.count > 0) {
-          File_Find find_file = state->find_files.data[state->selected_find_file_idx];
+          File_Find find_file = state->find_files.data[state->find_curr_idx];
           String8 input = input_from_console(console);
           String8 input_find = str8_skip_last_slash(input);
+          console_input_cursor_jump(console, console->input_size);
           console_input_chop(console, input_find.size);
-          console_input_attach(console, find_file.name);
-          console->cursor = (s32)console->input_size;
-          if (console->cursor + 1 > console->range1) {
-            s32 sz = console->cursor - console->range1 + 1;
-            console->range0 += sz;
-            console->range1 += sz;
-          }
-          is_modified = 1;
+          console_input_cursor_jump(console, console->input_size);
+          console_input_insert(console, find_file.name);
+          console_input_cursor_jump(console, console->input_size);
         }
       }
 
@@ -1319,56 +1317,38 @@ handle_console_event(Console *console, WM_Event *event) {
       // NOTE: Move Cursor
 
       if (event->key == WM_KEY_LEFT) {
-        if (console->cursor > 0) {
-          console->cursor -= 1;
-          if (console->cursor < console->range0) {
-            console->range0 -= 1;
-            console->range1 -= 1;
-          }
-        }
+        console_input_cursor_move_left(console);
       }
 
       if (event->key == WM_KEY_RIGHT) {
-        if (console->cursor < console->input_size) {
-          console->cursor += 1;
-          if (console->cursor == console->range1) {
-            console->range0 += 1;
-            console->range1 += 1;
-          }
-        }
+        console_input_cursor_move_right(console);
       }
 
       if (event->key == WM_KEY_HOME) {
-        console->cursor = 0;
-        console->range0 = 0;
-        console->range1 = state->char_per_w - console->offset_x;
+        console_input_cursor_jump(console, 0);
       }
 
       if (event->key == WM_KEY_END) {
-        console->cursor = (s32)console->input_size;
-        if (console->cursor + 1 > console->range1) {
-          s32 sz = console->cursor - console->range1 + 1;
-          console->range0 += sz;
-          console->range1 += sz;
-        }
+        console_input_cursor_jump(console, console->input_size);
       }
 
       /////////////////////////
       // NOTE: Select File Find
 
+      // TODO: is searching???
       if (event->key == WM_KEY_N && event->modifiers & WM_MODIFIERS_CTRL) {
-        if (state->selected_find_file_idx + 1 < state->find_files.count) {
-          state->selected_find_file_idx += 1;
-          if (state->selected_find_file_idx == state->find_range_y1) {
+        if (state->find_curr_idx + 1 < state->find_files.count) {
+          state->find_curr_idx += 1;
+          if (state->find_curr_idx == state->find_range_y1) {
             state->find_range_y0 += 1;
             state->find_range_y1 += 1;
           }
         }
       }
       if (event->key == WM_KEY_P && event->modifiers & WM_MODIFIERS_CTRL) {
-        if (state->selected_find_file_idx > 0) {
-          state->selected_find_file_idx -= 1;
-          if (state->selected_find_file_idx < state->find_range_y0) {
+        if (state->find_curr_idx > 0) {
+          state->find_curr_idx -= 1;
+          if (state->find_curr_idx < state->find_range_y0) {
             state->find_range_y0 -= 1;
             state->find_range_y1 -= 1;
           }
@@ -1378,37 +1358,37 @@ handle_console_event(Console *console, WM_Event *event) {
 
     case WM_EVENT_TYPE_TEXT_INPUT: {
       if (state->curr_program_mode == PROGRAM_MODE_CONSOLE && state->prev_program_mode == PROGRAM_MODE_CONSOLE) {
-        if (console->input_size < array_count(console->input_data)) {
-          u8 c = correct_slash_from_char((u8)event->character);
-          u64 amt = console->input_size - console->cursor;
-          u8 *src = console->input_data + console->cursor;
-          u8 *dst = src + 1;
-          memory_copy(dst, src, amt);
-          console->input_data[console->cursor] = c;
-          console->input_size += 1;
-          console->cursor += 1;
-          if (console->cursor == console->range1) {
-            console->range0 += 1;
-            console->range1 += 1;
-          }
-          is_modified = 1;
+        u8 c = correct_slash_from_char((u8)event->character);
+        if (console_input_insert_char(console, c)) {
+          console_input_cursor_move_right(console);
         }
       }
     } break;
   }
 
-  if (is_modified) {
+  if (console->input_is_modified) {
     find_files();
   }
+}
+
+internal void
+file_edit_end(void) {
+  state->curr_file->prev_cursor_mode = state->curr_file->curr_cursor_mode;
+}
+
+internal void
+console_end(void) {
+  state->console.input_is_modified = 0;
 }
 
 ///////////////////////
 // NOTE: Draw Functions
 
 internal void
-draw_file_edit(File_Edit *file) {
+draw_file_edit(void) {
   R_Texture framebuffer = state->framebuffer;
   Font font = state->font;
+  File_Edit *file = state->curr_file;
 
   ////////////////////
   // NOTE: File Header
@@ -1428,21 +1408,18 @@ draw_file_edit(File_Edit *file) {
     Vector4 color = normal_from_argb(COLOR_GRAY);
 
     { // NOTE: filename
-      String8 name = s("[nameless]");
-      if (file->name_size > 0) {
-        name = str8_make(file->name_data, file->name_size);
-      }
-      r_text(framebuffer, font, name, x, y, color);
+      String8 file_name = name_from_file_edit(file);
+      r_text(framebuffer, font, file_name, x, y, color);
 
       // NOTE: modified symbol
       if (file->is_modified) {
-        x += (s32)name.size*font.glyph_w;
+        x += (s32)file_name.size*font.glyph_w;
         r_char(framebuffer, font, '*', x, y, color);
       }
     }
 
     // NOTE: file info
-    String8 info = str8f(state->frame_arena, "%d:%d", file->cursor_x, file->cursor_y);
+    String8 info = str8f(state->frame_arena, "lines:%llu %d:%d", file->lines.count, file->cursor_x, file->cursor_y);
     x = framebuffer.w - (s32)info.size*font.glyph_w;
     r_text(framebuffer, font, info, x, y, color);
   }
@@ -1487,10 +1464,11 @@ draw_file_edit(File_Edit *file) {
 }
 
 internal void
-draw_console(Console *console) {
+draw_console(void) {
   if (state->curr_program_mode == PROGRAM_MODE_CONSOLE) {
     R_Texture framebuffer = state->framebuffer;
     Font font = state->font;
+    Console *console = &state->console;
 
     s32 x = 0;
     s32 y = console->offset_y;
@@ -1519,8 +1497,8 @@ draw_console(Console *console) {
 
     // NOTE: input
     String8 input = input_from_console(console);
-    String8 input_truncated = str8_substr(input, console->range0, console->range1);
-    r_text(framebuffer, font, input_truncated, x*font.glyph_w, y*font.glyph_h, normal_from_argb(COLOR_GRAY_LIGHT));
+    input = str8_substr(input, console->range0, console->range1);
+    r_text(framebuffer, font, input, x*font.glyph_w, y*font.glyph_h, normal_from_argb(COLOR_GRAY_LIGHT));
   }
 }
 
@@ -1555,7 +1533,7 @@ draw_file_find(void) {
         b->bg0_color = COLOR_BLACK;
         b->fg1_color = COLOR_GREEN_DARK;
         b->bg1_color = COLOR_GRAY_DARK;
-        b->is_active = (find_file_idx == state->selected_find_file_idx);
+        b->is_active = (find_file_idx == state->find_curr_idx);
         y0 += font.glyph_h;
         y1 = y0 + font.glyph_h;
       }
@@ -1630,25 +1608,21 @@ frame(void) {
   WM_Window window = state->window;
   R_Texture framebuffer = state->framebuffer;
 
-  Console *console = &state->console;
-  File_Edit *file = state->curr_file;
-
-
   //////////////////////
   // NOTE: Handle Events
 
   WM_Event_List events = wm_get_events(state->frame_arena, 0);
   for_each_node(WM_Event, event, events.first) {
-    handle_window_event(window, event, &should_quit);
-
-    if (state->curr_program_mode == PROGRAM_MODE_EDITOR) {
-      handle_file_edit_event(file, event);
-    }
-    else if (state->curr_program_mode == PROGRAM_MODE_CONSOLE) {
-      handle_console_event(console, event);
-    }
-
+    handle_window_event(event, &should_quit);
     handle_generic_event(event);
+    switch (state->curr_program_mode) {
+      case PROGRAM_MODE_EDITOR: {
+        handle_file_edit_event(event);
+      } break;
+      case PROGRAM_MODE_CONSOLE: {
+        handle_console_event(event);
+      } break;
+    }
   }
 
   ///////////////
@@ -1656,8 +1630,8 @@ frame(void) {
 
   r_clear(framebuffer, COLOR_BLACK);
 
-  draw_file_edit(file);
-  draw_console(console);
+  draw_file_edit();
+  draw_console();
   draw_file_find();
   draw_time_info();
 
@@ -1669,9 +1643,10 @@ frame(void) {
   ////////////////////
   // NOTE: Reset State
 
-  file_edit_end(file);
-  state->prev_program_mode = state->curr_program_mode;
   arena_clear(state->frame_arena);
+  state->prev_program_mode = state->curr_program_mode;
+  file_edit_end();
+  console_end();
 
   return(should_quit);
 }
@@ -1739,13 +1714,11 @@ entry_point(int argc, char **argv) {
   {
     Temp scratch = scratch_begin(0, 0);
     String8_List list = str8_split_path(scratch.arena, get_process_info()->initial_path);
-    String_Join join = {.sep = s("/"), .post = s("/")};
-    String8 path = str8_list_join(scratch.arena, &list, &join);
+    str8_list_push(scratch.arena, &list, s("scratch"));
+    String_Join join = {.sep = s("/")};
+    String8 file_path = str8_list_join(scratch.arena, &list, &join);
     state->file_arena = arena_alloc();
-    File_Edit *file = file_edit_alloc();
-    file->path_size = capped_write(file->path_data, array_count(file->path_data), 0, path.data, path.size);
-    file->curr_line = line_add(file);
-    state->curr_file = file;
+    state->curr_file = create_file_edit(file_path);
     scratch_end(scratch);
   }
 
