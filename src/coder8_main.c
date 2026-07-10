@@ -1242,15 +1242,22 @@ handle_console_event(WM_Event *event) {
               if (find_file.is_executable) find_file.name.size -= 1;
               Temp scratch = scratch_begin(0, 0);
 
-              {
+              File_Edit *opened_file = 0;
+              for (File_Edit *n = state->first_file; n != 0; n = n->next) {
+                if (str8_match(find_file.name, name_from_file_edit(n))) {
+                  opened_file = n;
+                  break;
+                }
+              }
+
+              if (opened_file) {
+                state->curr_file = opened_file;
+              } else {
                 String8 input = input_from_console(console);
                 String8 input_find = str8_skip_last_slash(input);
                 console_input_cursor_jump(console, console->input_size);
                 console_input_chop(console, input_find.size);
-              }
-
-              {
-                String8 input = input_from_console(console);
+                input = input_from_console(console);
                 Path_Style style = path_style_from_str8(input);
                 String8_List list = str8_split_path(scratch.arena, input);
                 str8_path_list_resolve_dots_in_place(&list, style);
@@ -1258,8 +1265,8 @@ handle_console_event(WM_Event *event) {
                 String_Join join = {.sep = s("/")};
                 String8 file_path = str8_list_join(scratch.arena, &list, &join);
                 state->curr_file = open_file_edit(file_path);
-                state->curr_program_mode = PROGRAM_MODE_EDITOR;
               }
+              state->curr_program_mode = PROGRAM_MODE_EDITOR;
 
               scratch_end(scratch);
             }
@@ -1696,7 +1703,7 @@ entry_point(int argc, char **argv) {
     u32 window_w = render_w*window_scale;
     u32 window_h = render_h*window_scale;
 
-    state->window = wm_window_open(s("code8"), window_w, window_h);
+    state->window = wm_window_open(s("coder8"), window_w, window_h);
     state->framebuffer = r_texture_alloc(state->static_arena, render_w, render_h);
 
     state->char_per_w = state->framebuffer.w/state->font.glyph_w;

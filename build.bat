@@ -60,6 +60,6 @@ REM popd
 
 :: --- build everything ---------------------------------------
 pushd build
-%compile% ..\src\code8_main.c %compile_link% %out%code8.exe || exit /b 1
-if "%run%"=="1" call code8.exe
+%compile% ..\src\coder8_main.c %compile_link% %out%coder8.exe || exit /b 1
+if "%run%"=="1" call coder8.exe
 popd
