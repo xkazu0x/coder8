@@ -60,6 +60,6 @@ REM popd
 
 :: --- build everything ---------------------------------------
 pushd build
-%compile% ..\src\katharsis_main.c %compile_link% %out%katharsis.exe || exit /b 1
-if "%run%"=="1" call katharsis.exe
+%compile% ..\src\code8_main.c %compile_link% %out%code8.exe || exit /b 1
+if "%run%"=="1" call code8.exe
 popd
